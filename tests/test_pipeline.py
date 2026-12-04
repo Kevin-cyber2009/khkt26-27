@@ -771,3 +771,116 @@ def test_default_voice_aliases_have_no_cross_action_collisions():
         for alias in aliases:
             normalized.setdefault(normalize_vietnamese(alias), set()).add(action)
     assert all(len(actions) == 1 for actions in normalized.values())
+
+
+def test_gaze_cursor_one_euro_steady_fast_and_live_reconfiguration():
+    from src.vision.face_rules import GazeCursor
+
+    def features(yaw):
+        return FaceFeatures(.5, .5, yaw, 0., 0., .1, .25, .25, .5, .5)
+
+    cursor = GazeCursor(sensitivity=.5, gaze_weight=0., filter_mode="one_euro",
+                        one_euro_min_cutoff=1., one_euro_beta=.04)
+    steady = [cursor.map(features(0.), i / 30)[0] for i in range(10)]
+    assert all(value == pytest.approx(.5) for value in steady)
+    values = [cursor.map(features(.12), 1. + i / 30)[0] for i in range(90)]
+    expected = .5 + (.12 * 2.5) * .5
+    assert values[-1] == pytest.approx(expected, abs=.03)
+
+    slow = GazeCursor(sensitivity=.5, gaze_weight=0., filter_mode="one_euro",
+                      one_euro_min_cutoff=1., one_euro_beta=0.)
+    fast = GazeCursor(sensitivity=.5, gaze_weight=0., filter_mode="one_euro",
+                      one_euro_min_cutoff=1., one_euro_beta=.8)
+    slow.map(features(0.), 0.)
+    fast.map(features(0.), 0.)
+    slow_delta = slow.map(features(.08), .033)[0] - .5
+    fast_delta = fast.map(features(.08), .033)[0] - .5
+    assert fast_delta > slow_delta
+
+    center = cursor.center
+    cursor.configure(smoothing=.15)
+    assert cursor.x_filter.min_cutoff == pytest.approx(cursor.one_euro_min_cutoff)
+    assert cursor.y_filter.min_cutoff == pytest.approx(cursor.one_euro_min_cutoff)
+    assert cursor.x_filter.beta == pytest.approx(.04)
+    cursor.set_filter_mode("ema")
+    assert cursor.center == center
+    assert isinstance(cursor.x_filter, EMAFilter)
+    cursor.configure(smoothing=.22)
+    assert cursor.x_filter.alpha == pytest.approx(.22)
+    cursor.set_filter_mode("one_euro")
+    assert cursor.center == center
+    assert isinstance(cursor.y_filter, OneEuroFilter)
+
+
+def test_vision_worker_disabled_latest_reconfigure_and_stop():
+    from PySide6.QtCore import QCoreApplication
+    from src.vision.vision_worker import VisionWorker
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    worker = VisionWorker(0, 640, 480, enabled=False)
+    worker.start()
+    deadline = __import__("time").monotonic() + 1.0
+    status = "starting"
+    while __import__("time").monotonic() < deadline:
+        image, data, status = worker.latest()
+        if status != "\u0110ang ch\u1edd kh\u1edfi t\u1ea1o webcam":
+            break
+        __import__("time").sleep(.01)
+    assert image is None
+    assert data["timestamp"] is None
+    assert "c\u1ea5u h\u00ecnh" in status.casefold()
+
+    start = __import__("time").perf_counter()
+    worker.latest()
+    assert __import__("time").perf_counter() - start < .1
+    worker.reconfigure(4, 800, 600, enabled=False)
+    deadline = __import__("time").monotonic() + 1.0
+    applied = False
+    while __import__("time").monotonic() < deadline:
+        with worker._lock:
+            applied = worker._config == (4, 800, 600, False) and worker._pending_config is None
+        if applied:
+            break
+        __import__("time").sleep(.01)
+    assert applied
+    assert worker.stop(timeout_ms=1000)
+    assert not worker.isRunning()
+    del app
+
+
+def test_spatial_dwell_click_progress_one_shot_rearm_and_reset():
+    from src.accessibility.dwell_click import SpatialDwellClick
+
+    dwell = SpatialDwellClick(dwell_sec=1.0, radius_px=5.,
+                              rearm_radius_px=10., cooldown_sec=.8)
+    initial = dwell.update((100., 100.), 0.)
+    assert initial.active and initial.progress == 0. and not initial.triggered
+    halfway = dwell.update((103., 101.), .5)
+    assert halfway.progress == pytest.approx(.5)
+    fired = dwell.update((101., 100.), 1.)
+    assert fired.triggered and fired.progress == 1. and not fired.active
+    assert not dwell.update((104., 100.), 1.2).triggered
+    assert not dwell.update((109.9, 100.), 1.3).active
+    rearmed = dwell.update((111., 100.), 1.4)
+    assert rearmed.active and rearmed.progress == 0.
+    assert not dwell.update((111., 100.), 2.3).triggered
+    assert dwell.update((111., 100.), 2.4).triggered
+
+    dwell.reset()
+    reset = dwell.update((0., 0.), 5.)
+    assert reset.active and reset.progress == 0. and reset.anchor == (0., 0.)
+    disabled = dwell.update((0., 0.), 5.2, enabled=False)
+    assert not disabled.active and disabled.progress == 0. and disabled.anchor is None
+
+
+def test_spatial_dwell_click_resets_anchor_when_pointer_drifts_out():
+    from src.accessibility.dwell_click import SpatialDwellClick
+
+    dwell = SpatialDwellClick(dwell_sec=1.0, radius_px=5., rearm_radius_px=10.)
+    dwell.update((0., 0.), 10.)
+    before_drift = dwell.update((4., 0.), 10.5)
+    assert before_drift.progress == pytest.approx(.5)
+    after_drift = dwell.update((6., 0.), 10.6)
+    assert after_drift.progress == 0. and after_drift.anchor == (6., 0.)
+    assert not dwell.update((6., 0.), 11.5).triggered
+    assert dwell.update((6., 0.), 11.6).triggered

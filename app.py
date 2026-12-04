@@ -51,6 +51,9 @@ def load_config()->dict:
             changed=True
         # Retire removed hand shortcuts from migrated user configurations.
         system=config.setdefault("system_control",{})
+        if path != default_path and system.get("cursor_move_duration_sec") == 0.025:
+            system["cursor_move_duration_sec"] = 0.0
+            changed=True
         removed_gestures={"THREE_FINGERS":"toggle_context", "FIST":"pause_toggle",
                           "THUMB_UP":"speak_status"}
         action_maps=[system.setdefault("global_gesture_actions",{}),

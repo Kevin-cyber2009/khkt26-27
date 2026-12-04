@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from src.vision.filters import EMAFilter
+from src.vision.filters import EMAFilter, OneEuroFilter
 
 
 def _distance(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -224,13 +224,20 @@ class EyeWinkTrigger:
 class GazeCursor:
     """Calibrated, dead-zoned and smoothed eye/head-to-screen mapping."""
     def __init__(self, smoothing: float = .32, deadzone: float = .02,
-                 sensitivity: float = 2.2, gaze_weight: float = .10) -> None:
+                 sensitivity: float = 2.2, gaze_weight: float = .10,
+                 filter_mode: str = "ema", one_euro_min_cutoff: float = 1.0,
+                 one_euro_beta: float = .04) -> None:
         self.smoothing = max(.01, min(1., float(smoothing)))
         self.deadzone = max(0., float(deadzone))
         self.sensitivity = max(.1, float(sensitivity))
         self.gaze_weight = max(0., min(1., float(gaze_weight)))
+        self.filter_mode: str | None = None
+        self.one_euro_min_cutoff = max(.01, float(one_euro_min_cutoff))
+        self.one_euro_beta = max(0., float(one_euro_beta))
         self.center: tuple[float, float, float, float] | None = None
-        self.x_filter, self.y_filter = EMAFilter(self.smoothing), EMAFilter(self.smoothing)
+        self.x_filter: EMAFilter | OneEuroFilter
+        self.y_filter: EMAFilter | OneEuroFilter
+        self.set_filter_mode(filter_mode)
 
     def calibrate(self, features: FaceFeatures) -> None:
         """Set a new neutral gaze and head-pose center from the current frame."""
@@ -242,14 +249,46 @@ class GazeCursor:
         """Update cursor response live without discarding the calibrated center."""
         if smoothing is not None:
             self.smoothing = max(.03, min(.8, float(smoothing)))
-            self.x_filter.alpha = self.smoothing
-            self.y_filter.alpha = self.smoothing
+            if self.filter_mode == "ema":
+                self.x_filter.alpha = self.smoothing
+                self.y_filter.alpha = self.smoothing
+            else:
+                # Lower EMA alpha means heavier smoothing, so map it to a
+                # lower One Euro cutoff. Both filters retain the configured beta.
+                fraction = (self.smoothing - .03) / (.8 - .03)
+                cutoff = .35 + max(0., min(1., fraction)) * (2.5 - .35)
+                self.one_euro_min_cutoff = cutoff
+                self.x_filter.min_cutoff = cutoff
+                self.y_filter.min_cutoff = cutoff
         if deadzone is not None:
             self.deadzone = max(0., min(.2, float(deadzone)))
         if sensitivity is not None:
             self.sensitivity = max(.2, min(4., float(sensitivity)))
 
-    def map(self, features: FaceFeatures) -> tuple[float, float]:
+    def set_filter_mode(self, mode: str, *, min_cutoff: float | None = None,
+                        beta: float | None = None) -> None:
+        """Switch smoothing algorithms while preserving the calibrated center."""
+        normalized = "one_euro" if str(mode).casefold() == "one_euro" else "ema"
+        if min_cutoff is not None:
+            self.one_euro_min_cutoff = max(.01, float(min_cutoff))
+        if beta is not None:
+            self.one_euro_beta = max(0., float(beta))
+        if normalized == self.filter_mode:
+            if normalized == "one_euro":
+                self.x_filter.min_cutoff = self.one_euro_min_cutoff
+                self.y_filter.min_cutoff = self.one_euro_min_cutoff
+                self.x_filter.beta = self.one_euro_beta
+                self.y_filter.beta = self.one_euro_beta
+            return
+        self.filter_mode = normalized
+        if normalized == "one_euro":
+            self.x_filter = OneEuroFilter(self.one_euro_min_cutoff, self.one_euro_beta)
+            self.y_filter = OneEuroFilter(self.one_euro_min_cutoff, self.one_euro_beta)
+        else:
+            self.x_filter = EMAFilter(self.smoothing)
+            self.y_filter = EMAFilter(self.smoothing)
+
+    def map(self, features: FaceFeatures, now: float | None = None) -> tuple[float, float]:
         """Map gaze and head pose to normalized screen coordinates."""
         if self.center is None:
             self.calibrate(features)
@@ -265,6 +304,8 @@ class GazeCursor:
         dy = 0. if abs(dy) < self.deadzone else dy - math.copysign(self.deadzone, dy)
         x = max(0., min(1., .5 + dx * self.sensitivity))
         y = max(0., min(1., .5 + dy * self.sensitivity))
+        if self.filter_mode == "one_euro":
+            return self.x_filter(x, timestamp=now), self.y_filter(y, timestamp=now)
         return self.x_filter(x), self.y_filter(y)
 
 

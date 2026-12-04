@@ -15,7 +15,7 @@ vision:
   stable_frames: 4
   extension_ratio: 1.12
   thumb_extension_ratio: 0.48
-  smoothing: ema
+  smoothing: one_euro
   ema_alpha: 0.28
   one_euro_min_cutoff: 1.0
   one_euro_beta: 0.04
@@ -351,7 +351,7 @@ accessibility:
 system_control:
   tracking_source: hand
   tracking_timeout_sec: 1.5
-  cursor_move_duration_sec: 0.025
+  cursor_move_duration_sec: 0.0
   hand_cursor_deadzone: 0.008
   cursor_zone_percent: 100.0
   cursor_sensitivity: 0.6
