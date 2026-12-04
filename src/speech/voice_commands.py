@@ -28,7 +28,7 @@ DEFAULT_VOICE_COMMANDS: dict[str, list[str]] = {
     "stop_dictation": ["dừng gõ", "dừng nhập chữ", "chuyển sang lệnh", "chế độ lệnh thoại", "lệnh thoại"],
     "search_focus": ["thanh tìm kiếm", "tìm kiếm", "thanh địa chỉ"],
     "search_in_page": ["tìm trong trang", "tìm trên trang"],
-    "search_submit": ["tìm", "tìm đi", "enter", "gửi tìm kiếm"],
+    "search_submit": ["tìm", "tìm đi", "gửi tìm kiếm"],
     "editor_focus": ["vào soạn thảo", "soạn văn bản", "bắt đầu gõ"],
     "new_document": ["tài liệu mới", "văn bản mới"],
     "message_focus": ["vào ô gửi tin nhắn", "ô soạn tin nhắn", "soạn tin nhắn", "nhắn tin"],

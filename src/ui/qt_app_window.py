@@ -83,7 +83,6 @@ class AACWindow(QMainWindow):
         self._calibration_started: float | None = None
         self._calibration_ratios: list[float] = []
         self._calibration_lengths: list[float] = []
-        self._external_text_sent = ""
         self._last_latency: float | None = None
         self._last_head_speech_at = -1e9
         self._last_head_beep_at = -1e9
@@ -424,6 +423,7 @@ class AACWindow(QMainWindow):
         right.addWidget(self.tts_test_button)
         self.events = QTextEdit()
         self.events.setReadOnly(True)
+        self.events.document().setMaximumBlockCount(500)
         self.events.setMaximumHeight(96)
         right.addWidget(self.events)
         body.addWidget(camera_card)
@@ -685,7 +685,7 @@ class AACWindow(QMainWindow):
         if screen is None:
             self.controller.move_pointer(x, y)
             return False
-        area = screen.availableGeometry()
+        area = screen.geometry()
         width, height = max(2, area.width()), max(2, area.height())
         current = (self.controller.virtual_cursor[0] * (width - 1),
                    self.controller.virtual_cursor[1] * (height - 1))
@@ -821,7 +821,7 @@ class AACWindow(QMainWindow):
 
     def _action(self, callback: Any, label: str) -> None:
         if self.controller.paused or self.controller.stopped: return
-        callback()
+        self._time_action(callback)
         message = self.controller.last_action or label
         self._event(message)
         if self.blind_toggle.isChecked(): self._speak(message)
@@ -830,7 +830,9 @@ class AACWindow(QMainWindow):
         """In safe mode, activate the Qt button under the simulated pointer."""
         widget = self._focused_widget
         if not self.controller.live and widget is not None and widget.isEnabled():
+            started = time.perf_counter()
             widget.click()
+            self._last_latency = (time.perf_counter() - started) * 1000
             message = "Đã chọn: " + widget.text()
             self._event(message)
             if self.blind_toggle.isChecked(): self._speak(message)
@@ -843,7 +845,7 @@ class AACWindow(QMainWindow):
             return
         screen = QApplication.primaryScreen()
         if screen is None: return
-        area = screen.availableGeometry()
+        area = screen.geometry()
         point = QPoint(area.left() + round(x * (area.width() - 1)), area.top() + round(y * (area.height() - 1)))
         target = QApplication.widgetAt(point)
         readable, description = self._describe_local_control(target, point)
@@ -876,6 +878,13 @@ class AACWindow(QMainWindow):
             message = "Đã chọn " + (button.text().strip() or "nút đang được trỏ")
             self._event(message)
             if self.blind_toggle.isChecked(): self._speak(message)
+
+    def _time_action(self, callback: Any, *args: Any, **kwargs: Any) -> Any:
+        """Run one input action and save its execution latency for telemetry."""
+        started = time.perf_counter()
+        result = callback(*args, **kwargs)
+        self._last_latency = (time.perf_counter() - started) * 1000
+        return result
 
     @staticmethod
     def _describe_local_control(target: QWidget | None, global_point: QPoint) -> tuple[QWidget | None, str]:
@@ -1185,7 +1194,7 @@ class AACWindow(QMainWindow):
         if action == "message_focus":
             keys = self._speech_cfg.get("voice_shortcuts", {}).get("message_focus", ["tab"])
             if self.controller.live:
-                self.controller.hotkey(*[str(key) for key in keys])
+                self._time_action(self.controller.hotkey, *[str(key) for key in keys])
             self._set_dictation_mode("Đã chuyển tới vùng soạn tin nhắn. Hãy đọc nội dung")
             return
         if action == "contact_search":
@@ -1211,10 +1220,14 @@ class AACWindow(QMainWindow):
             if self.blind_toggle.isChecked():
                 self._speak(message)
             return
-        if action in {"delete", "clear", "space", "newline"}:
+        if action in {"delete", "clear", "space"}:
             self._voice_feedback("Chức năng gõ chữ trong app đã được gỡ bỏ")
             return
-        if action in {"precision_on", "precision_off"}:
+        if action == "newline":
+            self._action(lambda: self.controller.press_key("enter"), "Xuống dòng")
+        elif action == "search_submit":
+            self._action(lambda: self.controller.press_key("enter"), "Đã gửi tìm kiếm")
+        elif action in {"precision_on", "precision_off"}:
             self._set_precision_mode(action == "precision_on")
         elif action in {"next", "scroll_down"}:
             self._action(self.controller.scroll_down, "Cuộn xuống")
@@ -1226,12 +1239,17 @@ class AACWindow(QMainWindow):
             self._activate_focus_or(self.controller.click_right, "Click phải")
         elif action == "double_click":
             self._activate_focus_or(self.controller.double_click, "Nháy đúp")
-        elif action == "drag_start": self.controller.mouse_down()
-        elif action == "drop": self.controller.mouse_up()
+        elif action == "drag_start":
+            self._time_action(self.controller.mouse_down)
+            self._voice_feedback(self._voice_command_confirmation(action))
+        elif action == "drop":
+            self._time_action(self.controller.mouse_up)
+            self._voice_feedback(self._voice_command_confirmation(action))
         elif action == "switch_window":
             self._action(lambda: self.controller.hotkey("alt", "tab"), "Chuyển cửa sổ")
         elif action == "new_document":
-            if self.controller.live: self.controller.hotkey("ctrl", "n")
+            if self.controller.live:
+                self._time_action(self.controller.hotkey, "ctrl", "n")
             self._voice_feedback("Đã yêu cầu tạo tài liệu mới")
         elif action == "read":
             self._read_compose()
@@ -1270,32 +1288,54 @@ class AACWindow(QMainWindow):
         """Play a short sample so the user can verify their local audio output."""
         self._voice_feedback("Đây là giọng đọc của Project. Nếu bạn nghe thấy câu này, giọng đọc đang hoạt động.")
 
-    def _append_dictation(self, transcript: str) -> None:
+    def _append_dictation(self, transcript: str, *, confirm: bool = True) -> None:
         """Send recognized Vietnamese text to the currently focused Windows field."""
         from src.speech.voice_commands import join_dictation
         text = join_dictation(self._compose, transcript)
         if not text:
             return
         self._compose += text
-        if self.controller.live and self.controller.type_text(text):
+        if self.controller.live and self._time_action(self.controller.type_text, text):
             self._external_text_sent += text
-            self._voice_feedback("\u0110\u1ecdc ch\u00ednh t\u1ea3 v\u00e0o \u1ee9ng d\u1ee5ng \u0111ang focus")
+            if confirm:
+                self._voice_feedback("\u0110\u00e3 nh\u1eadp ch\u1eef")
 
     def _type_text(self, text: str) -> None:
         """Send a dictated edit token to the focused application in LIVE mode."""
         self._compose += text
-        if self.controller.live and self.controller.type_text(text):
+        if self.controller.live and self._time_action(self.controller.type_text, text):
             self._external_text_sent += text
 
     def _edit_compose(self, clear: bool) -> None:
-        """Apply voice deletion to the private dictation buffer and focused app."""
+        """Edit local dictation state and clear focused text without blocking Qt."""
         removed = len(self._compose) if clear else min(1, len(self._compose))
         self._compose = "" if clear else self._compose[:-1]
         count = len(self._external_text_sent) if clear else min(removed, len(self._external_text_sent))
-        if self.controller.live:
-            for _ in range(count): self.controller.press_key("backspace")
         self._external_text_sent = "" if clear else self._external_text_sent[:-count] if count else self._external_text_sent
-        self._voice_feedback("Đã xóa văn bản" if clear else "Đã xóa một ký tự")
+        if not (self.controller.live and count):
+            self._voice_feedback("\u0110\u00e3 x\u00f3a v\u0103n b\u1ea3n" if clear else "\u0110\u00e3 x\u00f3a m\u1ed9t k\u00fd t\u1ef1")
+            return
+
+        remaining = [count]
+
+        def erase_chunk() -> None:
+            if not self.controller.live:
+                self._event("\u0110\u00e3 d\u1eebng x\u00f3a khi ch\u1ebf \u0111\u1ed9 \u0111i\u1ec1u khi\u1ec3n th\u1eadt k\u1ebft th\u00fac")
+                return
+            sent = 0
+            started = time.perf_counter()
+            for _ in range(min(32, remaining[0])):
+                if not self.controller.live or not self.controller.press_key("backspace"):
+                    break
+                sent += 1
+            remaining[0] -= sent
+            self._last_latency = (time.perf_counter() - started) * 1000
+            if remaining[0] and self.controller.live:
+                QTimer.singleShot(0, erase_chunk)
+            elif remaining[0] == 0:
+                self._voice_feedback("\u0110\u00e3 x\u00f3a v\u0103n b\u1ea3n" if clear else "\u0110\u00e3 x\u00f3a m\u1ed9t k\u00fd t\u1ef1")
+
+        QTimer.singleShot(0, erase_chunk)
 
     def _read_compose(self) -> None:
         """Read the dictated text or the most recent visible status."""
@@ -1347,26 +1387,35 @@ class AACWindow(QMainWindow):
         self._voice_feedback(confirmation)
 
     def _enter_search(self, query: str = "", shortcut_name: str = "search_focus") -> None:
-        """Focus a browser field and optionally dictate a complete spoken query."""
+        """Focus a browser field and wait briefly before sending an optional query."""
         defaults = ["ctrl", "f"] if shortcut_name == "search_in_page" else ["ctrl", "l"]
         keys = self._speech_cfg.get("voice_shortcuts", {}).get(shortcut_name, defaults)
         if self.controller.live:
-            self.controller.hotkey(*[str(key) for key in keys])
+            self._time_action(self.controller.hotkey, *[str(key) for key in keys])
         self._search_active = True
-        if query:
-            self._set_dictation_mode("\u0110\u00e3 v\u00e0o t\u00ecm ki\u1ebfm; đang gửi từ khóa")
-            self._append_dictation(query)
-            if self.controller.live: self.controller.press_key("enter")
-            self._search_active = False
-        else:
+        if not query:
             self._set_dictation_mode("\u0110\u00e3 v\u00e0o \u00f4 t\u00ecm ki\u1ebfm. H\u00e3y \u0111\u1ecdc ch\u00ednh t\u1ea3 t\u1eeb kh\u00f3a")
+            return
+
+        self._set_dictation_mode("\u0110\u00e3 nh\u1eadn t\u1eeb kh\u00f3a t\u00ecm ki\u1ebfm")
+        def send_query() -> None:
+            if self.controller.stopped or self.controller.paused:
+                self._search_active = False
+                return
+            self._append_dictation(query, confirm=False)
+            if self.controller.live:
+                self._time_action(self.controller.press_key, "enter")
+            self._search_active = False
+            self._voice_feedback("\u0110\u00e3 g\u1eedi t\u00ecm ki\u1ebfm")
+
+        QTimer.singleShot(150, send_query)
 
     def _open_voice_target(self, target_id: str) -> None:
         """Open a configured app/site and speak the completed result."""
         target = self.voice_targets.get(target_id, {})
         if self.controller.live:
             self.controller.clear_external_foreground()
-        success, message = open_voice_target(target, live=self.controller.live)
+        success, message = self._time_action(open_voice_target, target, live=self.controller.live)
         # Always announce open results, independently of the blind-guidance toggle.
         # _voice_feedback updates the visible status and queues speech on the TTS worker.
         self._voice_feedback(message)
@@ -1445,9 +1494,9 @@ class AACWindow(QMainWindow):
         elif action == "double_click":
             self._activate_focus_or(self.controller.double_click, "Nháy đúp")
         elif action == "mouse_down":
-            self.controller.mouse_down()
+            self._time_action(self.controller.mouse_down)
         elif action == "mouse_up":
-            self.controller.mouse_up()
+            self._time_action(self.controller.mouse_up)
         if self.blind_toggle.isChecked():
             spoken = {
                 "scroll_down": "Đã cuộn xuống", "scroll_up": "Đã cuộn lên",
@@ -1535,10 +1584,10 @@ class AACWindow(QMainWindow):
         if head_event and not self.controller.paused:
             self._precision_interaction = True
             if head_action == "scroll_up":
-                self.controller.scroll_up()
+                self._time_action(self.controller.scroll_up)
                 message = "Nghiêng đầu · cuộn lên"
             else:
-                self.controller.scroll_down()
+                self._time_action(self.controller.scroll_down)
                 message = "Nghiêng đầu · cuộn xuống"
             self._event(message)
             if now - self._last_head_beep_at >= 1.5:
@@ -1561,7 +1610,7 @@ class AACWindow(QMainWindow):
         eye_event = self.eye_trigger.update(features.ear_left, features.ear_right, now)
         if eye_event:
             self._precision_interaction = True
-            self.controller.click_right()
+            self._time_action(self.controller.click_right)
             eye_message = "Nháy mắt có chủ đích · click phải"
             self._event(eye_message)
             self._face_feedback(eye_message)
@@ -1615,8 +1664,11 @@ class AACWindow(QMainWindow):
         self._event(f"Đã lưu hiệu chỉnh · ngưỡng duỗi {values['extension_ratio']:.2f}")
 
     def _tick(self) -> None:
+        if self._closed:
+            return
         started = time.perf_counter()
-        frame, data = self.vision.read()
+        mode = str(self.input_mode.currentData() or "hand")
+        frame, data = self.vision.read(track_hand=(mode == "hand"), track_face=(mode == "gaze"))
         now = time.monotonic()
         if (self._pending_system_hover and
                 self._pending_system_hover == self._system_hover_candidate and
@@ -1632,7 +1684,6 @@ class AACWindow(QMainWindow):
         self._precision_interaction = False
         hand = data.get("hand")
         face_features = data.get("face_features")
-        mode = str(self.input_mode.currentData() or "hand")
         gaze_mode = mode == "gaze"
         hand_mode = mode == "hand"
         gesture = self.recognizer.update(hand if mode == "hand" else None, now)
@@ -1703,14 +1754,21 @@ class AACWindow(QMainWindow):
                 if self.controller.live and self.blind_toggle.isChecked():
                     self._speak("Mất bàn tay. Con trỏ đã dừng, điều khiển thật vẫn bật")
                 self._update_mode()
-        if hand_mode and self._calibration_started is None and gesture and gesture != self._last_gesture and channel_accepts(
+        if hand_mode and self._calibration_started is None and channel_accepts(
                 mode, "hand", paused=self.controller.paused, stopped=self.controller.stopped):
-            self._last_gesture = gesture
-            action = self.router.dispatch(gesture, self._toggle_gesture, now)
-            if action:
-                self._precision_interaction = True
-                self._event(f"Cử chỉ {gesture} → {action}")
+            if gesture is None:
+                self._last_gesture = None
+                self.router.dispatch(None, self._toggle_gesture, now)
+            else:
+                action_started = time.perf_counter()
+                action = self.router.dispatch(gesture, self._toggle_gesture, now)
+                self._last_gesture = gesture
+                if action:
+                    self._last_latency = (time.perf_counter() - action_started) * 1000
+                    self._precision_interaction = True
+                    self._event(f"Cử chỉ {gesture} → {action}")
         elif hand_mode:
+            self._last_gesture = None
             self.router.dispatch(None, self._toggle_gesture, now)
         if self._calibration_started is not None and now - self._calibration_started >= 5.0: self._finish_calibration()
         if self._practice_dialog is not None and self._practice_dialog.isVisible():
@@ -1782,6 +1840,8 @@ class AACWindow(QMainWindow):
     def closeEvent(self, event: Any) -> None:
         if not self._closed:
             self._closed = True
+            if hasattr(self, "timer"):
+                self.timer.stop()
             if self._escape_hook is not None:
                 try:
                     import keyboard

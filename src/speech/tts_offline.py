@@ -32,7 +32,9 @@ class OfflineTTS:
             except Exception as exc:
                 self.status = f"Không nạp được model Piper: {exc}"
 
-        if executable and os.path.isfile(executable) and model and os.path.isfile(model):
+        if (executable and os.path.isfile(executable)
+                and model and os.path.isfile(model)
+                and config and os.path.isfile(config)):
             self.status = "Piper CLI sẵn sàng · xử lý cục bộ"
             return
 

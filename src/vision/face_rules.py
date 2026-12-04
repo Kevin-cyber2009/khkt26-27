@@ -47,8 +47,8 @@ def extract_face_features(points: list[tuple[float, float, float]]) -> FaceFeatu
         a, b, iris = p(outer), p(inner), iris_center(iris_ids)
         lo, hi = sorted((a[0], b[0]))
         width = max(hi - lo, 1e-5)
-        # Mirroring each eye's horizontal axis makes rightward gaze have one sign.
-        gaze_x_values.append((iris[0] - lo) / width if a[0] <= b[0] else (hi - iris[0]) / width)
+        # Keep the displayed image's left-to-right axis consistent for both eyes.
+        gaze_x_values.append((iris[0] - lo) / width)
         upper, lower = p(top), p(bottom)
         eye_height = max(abs(lower[1] - upper[1]), .006)
         gaze_y_values.append((iris[1] - min(upper[1], lower[1])) / eye_height)
@@ -62,7 +62,12 @@ def extract_face_features(points: list[tuple[float, float, float]]) -> FaceFeatu
     eye_line_y = (p(33)[1] + p(263)[1]) / 2
     chin_y = p(152)[1]
     pitch = (nose[1] - eye_line_y) / max(abs(chin_y - eye_line_y), .05)
-    roll = math.atan2(p(263)[1] - p(33)[1], p(263)[0] - p(33)[0])
+    # A flipped webcam reverses landmark order; always measure left to right.
+    eye_dx = p(263)[0] - p(33)[0]
+    eye_dy = p(263)[1] - p(33)[1]
+    if eye_dx < 0:
+        eye_dx, eye_dy = -eye_dx, -eye_dy
+    roll = math.atan2(eye_dy, eye_dx)
     # Eye Aspect Ratio: vertical eyelid distances divided by twice the eye width.
     # Two vertical pairs reduce sensitivity to a single noisy landmark.
     ear_left = (_distance(p(160), p(144)) + _distance(p(158), p(153))) / (2 * max(_distance(p(33), p(133)), .005))
@@ -131,7 +136,6 @@ class MouthTrigger:
             return None
         held = now - self.open_since
         self.open_since = None
-        already_long = self.long_fired
         self.long_fired = False
         already_fired = self.cycle_fired
         self.cycle_fired = False
@@ -300,7 +304,9 @@ class HeadGestureRecognizer:
             self.calibrate(features)
             return None
 
-        roll_delta = (features.roll - self.roll_center) * self.roll_up_sign
+        raw_delta = features.roll - self.roll_center
+        wrapped_delta = math.atan2(math.sin(raw_delta), math.cos(raw_delta))
+        roll_delta = wrapped_delta * self.roll_up_sign
         target: str | None = None
         if roll_delta <= -self.tilt_threshold:
             target = "HEAD_TILT_LEFT"

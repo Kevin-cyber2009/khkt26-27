@@ -38,7 +38,7 @@ class MediaPipeVision:
         except Exception as exc:
             self.status = f"Camera không khả dụng ({exc}) — chế độ mô phỏng"
 
-    def read(self) -> tuple[Any, dict[str, Any]]:
+    def read(self, *, track_hand: bool = True, track_face: bool = True) -> tuple[Any, dict[str, Any]]:
         """Return display frame and normalized hand landmarks if available."""
         if self.cap is None:
             return None, {"simulated": True, "hand": None, "face": None, "face_features": None, "timestamp": time.monotonic()}
@@ -47,12 +47,13 @@ class MediaPipeVision:
         frame = self.cv2.flip(frame, 1); data: dict[str, Any] = {"simulated": False, "hand": None, "face": None, "face_features": None, "timestamp": time.monotonic()}
         if self.mode == "solutions":
             rgb = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB)
-            try:
-                h = self.hands.process(rgb)
-                if h.multi_hand_landmarks: data["hand"] = [(p.x,p.y,p.z) for p in h.multi_hand_landmarks[0].landmark]
-            except Exception as exc:
-                self.status = f"Lỗi theo dõi bàn tay: {exc}"
-            if self.face_mesh is not None:
+            if track_hand and self.hands is not None:
+                try:
+                    h = self.hands.process(rgb)
+                    if h.multi_hand_landmarks: data["hand"] = [(p.x,p.y,p.z) for p in h.multi_hand_landmarks[0].landmark]
+                except Exception as exc:
+                    self.status = f"Lỗi theo dõi bàn tay: {exc}"
+            if track_face and self.face_mesh is not None:
                 try:
                     face_result = self.face_mesh.process(rgb)
                     if face_result.multi_face_landmarks:

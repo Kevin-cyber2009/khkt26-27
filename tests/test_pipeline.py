@@ -1,14 +1,23 @@
 """Offline unit tests for filters, geometric gestures, actions and telemetry."""
 from __future__ import annotations
 import math
+import ctypes
+import sys
+from types import SimpleNamespace
+from pathlib import Path
+import pytest
 from src.vision.filters import EMAFilter,OneEuroFilter
 from src.vision.hand_rules import HandGestureRecognizer
-from src.actions.controller import ActionController
+from src.actions.controller import ActionController, INPUT, utf16_code_units
 from src.telemetry.benchmark import BenchmarkLogger
 from src.telemetry.evaluation import EvaluationLogger,GestureActionRouter
 from src.vision.calibration import derive_hand_calibration
 from src.speech.voice_commands import VoiceCommandRouter
 from src.speech.stt_offline import OfflineSTT
+from src.speech.tts_offline import OfflineTTS
+from src.speech.voice_commands import normalize_vietnamese
+from src.vision.face_rules import FaceFeatures, HeadGestureRecognizer, extract_face_features
+from src.vision.mp_compat import MediaPipeVision
 import yaml
 
 def _hand(gesture:str):
@@ -650,3 +659,115 @@ def test_voice_precision_commands_are_configurable_defaults():
     assert router.resolve("chậm lại") == "precision_on"
     assert router.resolve("chế độ chính xác") == "precision_on"
     assert router.resolve("tốc độ bình thường") == "precision_off"
+
+def _flipped_face_points():
+    points = [[.5, .5, 0.] for _ in range(478)]
+    points[33] = [.70, .40, 0.]
+    points[133] = [.58, .40, 0.]
+    points[263] = [.30, .40, 0.]
+    points[362] = [.42, .40, 0.]
+    points[234] = [.85, .50, 0.]
+    points[454] = [.15, .50, 0.]
+    points[1] = [.50, .50, 0.]
+    points[10] = [.50, .20, 0.]
+    points[152] = [.50, .80, 0.]
+    for index, y in ((159, .37), (145, .43), (158, .37), (153, .43),
+                     (386, .37), (374, .43), (385, .37), (380, .43),
+                     (387, .37), (373, .43)):
+        points[index] = [.5, y, 0.]
+    for index in range(468, 473): points[index] = [.64, .40, 0.]
+    for index in range(473, 478): points[index] = [.36, .40, 0.]
+    points[78] = [.45, .65, 0.]
+    points[308] = [.55, .65, 0.]
+    points[13] = [.50, .66, 0.]
+    points[14] = [.50, .68, 0.]
+    return points
+
+
+def test_flipped_face_roll_gaze_direction_and_wrapped_head_tilt():
+    points = _flipped_face_points()
+    base = extract_face_features(points)
+    assert base is not None
+    assert points[263][0] < points[33][0]
+    assert abs(base.roll) < .1
+
+    shifted = [point.copy() for point in points]
+    for index in range(468, 478): shifted[index][0] += .02
+    rightward = extract_face_features(shifted)
+    assert rightward is not None
+    assert rightward.gaze_x > base.gaze_x
+
+    recognizer = HeadGestureRecognizer(tilt_threshold=.24, hold_sec=.1,
+                                       cooldown_sec=0., scroll_repeat_sec=.1)
+    neutral = FaceFeatures(**{**base.__dict__, "roll": math.pi - .05})
+    tilted = FaceFeatures(**{**base.__dict__, "roll": -math.pi + .30})
+    recognizer.calibrate(neutral)
+    assert recognizer.update(tilted, 1.0) is None
+    assert recognizer.update(tilted, 1.2) == "HEAD_TILT_RIGHT"
+
+
+def test_win32_input_layout_and_utf16_surrogate_pairs():
+    expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+    assert ctypes.sizeof(INPUT) == expected
+    assert utf16_code_units("A\U0001f642") == (0x41, 0xD83D, 0xDE42)
+
+
+def test_piper_cli_requires_config_before_skipping_pyttsx3_fallback(tmp_path, monkeypatch):
+    executable = tmp_path / "piper.exe"
+    model = tmp_path / "voice.onnx"
+    executable.write_bytes(b"local binary placeholder")
+    model.write_bytes(b"local model placeholder")
+
+    class FakeEngine:
+        def setProperty(self, *_args): pass
+        def getProperty(self, name): return [] if name == "voices" else None
+
+    engine = FakeEngine()
+    monkeypatch.setitem(sys.modules, "pyttsx3", SimpleNamespace(init=lambda **_kw: engine))
+    tts = OfflineTTS(executable=str(executable), model=str(model),
+                     config=str(tmp_path / "missing.onnx.json"))
+    assert tts.engine is engine
+    assert "pyttsx3" in tts.status
+
+
+class _CounterProcessor:
+    def __init__(self, result):
+        self.calls = 0
+        self.result = result
+
+    def process(self, _image):
+        self.calls += 1
+        return self.result
+
+
+class _FakeCapture:
+    def read(self): return True, object()
+
+
+def test_mediapipe_read_skips_unrequested_channels():
+    vision = MediaPipeVision.__new__(MediaPipeVision)
+    vision.cap = _FakeCapture()
+    vision.cv2 = SimpleNamespace(flip=lambda frame, _axis: frame,
+                                 cvtColor=lambda frame, _code: frame,
+                                 COLOR_BGR2RGB=1)
+    vision.mode = "solutions"
+    vision.status = "ready"
+    vision.hands = _CounterProcessor(SimpleNamespace(multi_hand_landmarks=[]))
+    vision.face_mesh = _CounterProcessor(SimpleNamespace(multi_face_landmarks=[]))
+
+    vision.read(track_hand=False, track_face=True)
+    assert vision.hands.calls == 0
+    assert vision.face_mesh.calls == 1
+    vision.read(track_hand=True, track_face=False)
+    assert vision.hands.calls == 1
+    assert vision.face_mesh.calls == 1
+
+
+def test_default_voice_aliases_have_no_cross_action_collisions():
+    config = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    router = VoiceCommandRouter(config["speech"]["voice_commands"])
+    normalized: dict[str, set[str]] = {}
+    for action, aliases in router.commands.items():
+        for alias in aliases:
+            normalized.setdefault(normalize_vietnamese(alias), set()).add(action)
+    assert all(len(actions) == 1 for actions in normalized.values())

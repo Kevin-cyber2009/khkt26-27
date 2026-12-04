@@ -12,8 +12,9 @@ Mã nguồn hiện cung cấp giao diện, chế độ portable và kịch bản
 ## Kiểm tra sản phẩm trên máy sạch
 
 - Cài và gỡ cài đặt bằng tài khoản người dùng chuẩn; thử đường dẫn có dấu và ổ đĩa không phải C:.
-- Khởi chạy khi không có Internet; kiểm tra webcam, micro, Vosk local, TTS, bàn phím nổi và chuột thật.
-- Kiểm tra LIVE mặc định khi khởi động, micro tắt cho tới khi người dùng bật, `ESC`, tự ngắt mất dấu và thả chuột sau kéo-thả.
+- Khởi chạy khi không có Internet; kiểm tra webcam, micro tự bật khi mở ứng dụng, Vosk/Whisper local, TTS và điều khiển chuột thật.
+- Xác nhận sản phẩm hiện tại không có bàn phím nổi; kiểm tra đọc chính tả vào ô đang focus của ứng dụng ngoài.
+- Kiểm tra LIVE mặc định khi khởi động, nút tắt micro, `ESC`, đóng băng con trỏ khi mất dấu và nhả chuột sau kéo-thả.
 - Kiểm tra chế độ mắt/đầu bằng camera thật: căn tâm, rê gaze, click miệng, kéo-thả tùy chọn, thao tác phụ khi giữ miệng và tự ngắt khi rời khung hình; thử người dùng/ngồi/ánh sáng khác nhau.
 - Thử camera 0–5, độ phân giải khác nhau, DPI Windows 100–200%, nhiều màn hình, ánh sáng yếu và nhiều thiết bị âm thanh.
 - Xác nhận thiết lập và logs nằm trong `%LOCALAPPDATA%\MoLoi`, không cần quyền quản trị; kiểm tra dữ liệu người dùng còn nguyên sau khi cập nhật và gỡ cài đặt.

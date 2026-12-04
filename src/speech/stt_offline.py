@@ -52,8 +52,8 @@ class OfflineSTT:
             self._open_stream()
 
     def start(self, callback: Callable[[str], None] | None = None) -> None:
-        self._callback = callback
         with self._lock:
+            self._callback = callback
             self._want_listen = True
             ready = hasattr(self, "_model")
             loading = hasattr(self, "_loader") and self._loader.is_alive()
@@ -107,8 +107,10 @@ class OfflineSTT:
                 self._last_voice_status_at = now
             if recognizer.AcceptWaveform(data):
                 transcript = json.loads(recognizer.Result()).get("text", "")
-                if transcript and self._callback:
-                    self._callback(transcript)
+                with self._lock:
+                    callback = self._callback
+                if transcript and callback and not self._stop.is_set() and not self._suspended.is_set():
+                    callback(transcript)
                     self.status = "Vosk đã nhận được câu nói · đang nghe ngoại tuyến"
                 elif now - self._last_voice_at < 2.0:
                     self.status = "Vosk chưa hiểu câu vừa nói · thử nói ngắn và rõ hơn"

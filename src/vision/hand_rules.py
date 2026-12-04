@@ -29,10 +29,11 @@ class HandGestureRecognizer:
         thumb=_dist(p[4],p[5])>self.thumb_ratio*palm
         return dict(zip(("thumb","index","middle","ring","pinky"),[thumb,*other]))
 
-    def classify(self, p: Sequence[Sequence[float]]) -> str:
+    def classify(self, p: Sequence[Sequence[float]], states: dict[str, bool] | None = None) -> str:
         if len(p)<21: return "UNKNOWN"
         wrist=p[0]; palm=max(_dist(p[0],p[9]),1e-6)
-        states=self.analyze_fingers(p);thumb=states["thumb"];ext=[states[k] for k in ("index","middle","ring","pinky")]
+        states = states if states is not None else self.analyze_fingers(p)
+        thumb=states["thumb"];ext=[states[k] for k in ("index","middle","ring","pinky")]
         fingers=[thumb]+ext
         # Pinch has thumb/index tips together while the remaining three fingers stay extended.
         if _dist(p[4],p[8]) < .30*palm and all(states[k] for k in ("middle","ring","pinky")):
@@ -64,7 +65,8 @@ class HandGestureRecognizer:
         if points is None:
             self._history.clear();self._candidate=None;self.stable_gesture=None;self.hold_progress=0.;self.raw_gesture="UNKNOWN"
             self.finger_states={k:False for k in self.finger_states};return None
-        self.raw_gesture=self.classify(points);self.finger_states=self.analyze_fingers(points);self._history.append(self.raw_gesture)
+        self.finger_states=self.analyze_fingers(points)
+        self.raw_gesture=self.classify(points, self.finger_states);self._history.append(self.raw_gesture)
         if len(self._history)<self.stable_frames or len(set(self._history))!=1:
             self.hold_progress=0.;self.stable_gesture=None;return None
         if self.raw_gesture!=self._candidate:self._candidate,self._since=self.raw_gesture,t

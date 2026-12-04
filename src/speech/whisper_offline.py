@@ -80,8 +80,8 @@ class OfflineWhisperSTT:
             self._open_stream()
 
     def start(self, callback: Callable[[str], None] | None = None) -> None:
-        self._callback = callback
         with self._lock:
+            self._callback = callback
             self._want_listen = True
             ready = hasattr(self, "_model")
             loading = hasattr(self, "_loader") and self._loader.is_alive()
@@ -242,8 +242,12 @@ class OfflineWhisperSTT:
                             if phrase:
                                 accepted.append(phrase)
                         text = " ".join(accepted).strip()
-                        if text and self._callback:
-                            self._callback(text)
+                        with self._lock:
+                            callback = self._callback
+                        if (text and callback and not self._stop.is_set()
+                                and not self._suspended.is_set()
+                                and time.monotonic() >= self._resume_after):
+                            callback(text)
                             self.status = "Whisper đã nhận được câu nói · đang nghe ngoại tuyến"
                         elif rejected_no_speech or rejected_confidence:
                             reason = "âm thanh giống tiếng nền" if rejected_no_speech and not rejected_confidence else "độ tin cậy thấp hoặc câu bị lặp"

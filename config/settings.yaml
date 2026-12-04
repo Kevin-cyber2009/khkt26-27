@@ -30,7 +30,7 @@ vision:
 speech:
   stt_enabled: false
   stt_engine: whisper
-  input_mode: hand
+  input_mode: voice
   input_device: 1
   listen_test_mode: false
   vosk_model_dir: models/vosk-vi
@@ -161,7 +161,6 @@ speech:
     search_submit:
     - tìm
     - tìm đi
-    - enter
     - gửi tìm kiếm
     editor_focus:
     - vào soạn thảo
