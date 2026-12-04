@@ -1000,8 +1000,12 @@ class AACWindow(QMainWindow):
             message = "Đã chọn: " + widget.text()
             self._event(message)
             if self.blind_toggle.isChecked(): self._speak(message)
+            if release_inputs:
+                self._release_transient_inputs()
             return
         self._action(callback, label)
+        if release_inputs:
+            self._release_transient_inputs()
 
     def _update_virtual_focus(self, x: float, y: float, now: float, allow_dwell: bool = True) -> None:
         """Map normalized virtual desktop coordinates to an app button and dwell state."""
@@ -1109,8 +1113,7 @@ class AACWindow(QMainWindow):
         self._update_mode()
 
     def emergency(self) -> None:
-        if release_inputs:
-            self._release_transient_inputs()
+        self._release_transient_inputs()
         self.stt.stop(); self.mic_toggle.blockSignals(True); self.mic_toggle.setChecked(False); self.mic_toggle.blockSignals(False)
         self.mouth_trigger.reset(); self.eye_trigger.reset()
         self.controller.emergency_stop()
