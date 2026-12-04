@@ -1,0 +1,466 @@
+app:
+  title: Project · Giao tiếp ngoại tuyến
+  version: 1.1.0
+  dry_run: false
+  live_cursor: true
+  emergency_key: ESC
+camera:
+  index: 1
+  width: 640
+  height: 480
+  enabled: true
+vision:
+  dwell_sec: 1.2
+  hold_sec: 0.7
+  stable_frames: 4
+  extension_ratio: 1.12
+  thumb_extension_ratio: 0.48
+  smoothing: ema
+  ema_alpha: 0.28
+  one_euro_min_cutoff: 1.0
+  one_euro_beta: 0.04
+  tracking_timeout_sec: 1.5
+  gesture_cooldown_sec: 1.2
+  gesture_actions:
+    VICTORY: scroll_down
+    POINT_INDEX: scroll_up
+    OPEN_PALM: click_left
+    INDEX_CURL: click_left
+  finger_length_ref: 0.0
+speech:
+  stt_enabled: false
+  stt_engine: whisper
+  input_mode: hand
+  input_device: 1
+  listen_test_mode: false
+  vosk_model_dir: models/vosk-vi
+  whisper_model_dir: models/whisper-small-ct2
+  whisper:
+    device: cpu
+    compute_type: int8
+    cpu_threads: 4
+    beam_size: 5
+    best_of: 5
+    temperature: 0.0
+    initial_prompt: 'Tiếng Việt. Các câu thường dùng: xin chào, tôi cần hỗ trợ, cảm
+      ơn bạn. Lệnh: mở Google, mở YouTube, mở Notepad, tiếp, lùi, chọn, đọc lại, tìm
+      kiếm, xóa chữ, dấu cách, đọc chính tả.'
+    hotwords: xin chào, tôi cần hỗ trợ, cảm ơn bạn, Google, YouTube, Notepad, mở thanh
+      tìm kiếm, nhập chữ bằng giọng nói
+    decoder_vad_filter: false
+    decoder_no_speech_threshold: 0.6
+    decoder_log_prob_threshold: -1.0
+    decoder_compression_threshold: 2.4
+    vad_rms_threshold: 0.012
+    vad_noise_multiplier: 2.8
+    vad_initial_noise_floor: 0.003
+    vad_max_rms_threshold: 0.025
+    vad_warmup_sec: 1.0
+    vad_onset_blocks: 2
+    vad_silence_sec: 0.75
+    min_utterance_sec: 0.35
+    min_voiced_sec: 0.3
+    max_utterance_sec: 12.0
+    vad_min_silence_ms: 300
+    vad_speech_pad_ms: 300
+    vad_noise_gate_rms: 0.004
+    vad_noise_gate_multiplier: 1.6
+    vad_noise_attenuation: 0.25
+    vad_status_interval_sec: 5.0
+    max_no_speech_prob: 0.45
+    min_avg_logprob: -0.85
+    max_compression_ratio: 2.3
+  voice_commands:
+    next:
+    - tiếp
+    - tiếp theo
+    previous:
+    - lùi
+    - quay lại
+    select:
+    - chọn
+    - ok
+    - ô kê
+    read:
+    - đọc
+    - đọc lại
+    - đọc lại giúp tôi
+    delete:
+    - xóa
+    - xóa chữ
+    - xóa một chữ
+    clear:
+    - xóa hết
+    space:
+    - cách
+    - dấu cách
+    newline:
+    - xuống dòng
+    - enter
+    scroll_down:
+    - cuộn xuống
+    scroll_up:
+    - cuộn lên
+    precision_on:
+    - chậm lại
+    - chế độ chính xác
+    - bật chế độ chính xác
+    - chính xác
+    precision_off:
+    - tốc độ bình thường
+    - tắt chế độ chính xác
+    - tắt chậm lại
+    live_on:
+    - bật chuột thật
+    - bật điều khiển thật
+    - tiếp tục điều khiển thật
+    live_off:
+    - tắt chuột thật
+    - tắt điều khiển thật
+    - ngừng điều khiển thật
+    click_left:
+    - click trái
+    - nhấn trái
+    - bấm trái
+    click_right:
+    - click phải
+    - nhấn phải
+    - bấm phải
+    double_click:
+    - nháy đúp
+    - nhấp đúp
+    drag_start:
+    - bắt đầu kéo
+    - giữ chuột
+    drop:
+    - thả chuột
+    - nhả chuột
+    switch_window:
+    - chuyển cửa sổ
+    - đổi cửa sổ
+    stop_dictation:
+    - dừng gõ
+    - dừng nhập chữ
+    - chuyển sang lệnh
+    - chế độ lệnh thoại
+    - lệnh thoại
+    start_dictation:
+    - bật chế độ nhập chữ
+    - bắt đầu nhập chữ
+    - bật nhập chữ
+    - bắt đầu đọc chính tả
+    - đọc chính tả
+    - gõ chữ bằng giọng nói
+    search_focus:
+    - thanh tìm kiếm
+    - tìm kiếm
+    - thanh địa chỉ
+    search_in_page:
+    - tìm trong trang
+    - tìm trên trang
+    search_submit:
+    - tìm
+    - tìm đi
+    - enter
+    - gửi tìm kiếm
+    editor_focus:
+    - vào soạn thảo
+    - soạn văn bản
+    - bắt đầu gõ
+    new_document:
+    - tài liệu mới
+    - văn bản mới
+    contact_search:
+    - tìm bạn bè
+    - tìm người
+    - tìm cuộc trò chuyện
+    - tìm danh bạ
+    message_focus:
+    - vào ô gửi tin nhắn
+    - ô soạn tin nhắn
+    - soạn tin nhắn
+    - nhắn tin
+    shutdown:
+    - tắt máy tính
+    - tắt máy
+    confirm_shutdown:
+    - xác nhận tắt máy
+    cancel_shutdown:
+    - hủy tắt máy
+    - huỷ tắt máy
+    - không tắt máy
+    cancel:
+    - hủy
+    - huỷ
+    - hủy lệnh
+    - thôi
+    - dừng lại
+  tts_enabled: true
+  piper_executable: ''
+  piper_model: models/piper-vi/vi_VN-vais1000-medium.onnx
+  piper_config: models/piper-vi/vi_VN-vais1000-medium.onnx.json
+  voice_mode: command
+  tts_echo_tail_sec: 0.8
+  confirmation_max_chars: 48
+  voice_shortcuts:
+    search_focus:
+    - ctrl
+    - l
+    search_in_page:
+    - ctrl
+    - f
+    contact_search:
+    - ctrl
+    - f
+    message_focus:
+    - tab
+    new_document:
+    - ctrl
+    - n
+  voice_open_targets:
+    word:
+      label: Word
+      kind: app
+      app: winword
+      aliases:
+      - word
+      - microsoft word
+    excel:
+      label: Excel
+      kind: app
+      app: excel
+      aliases:
+      - excel
+      - microsoft excel
+    notepad:
+      label: Notepad
+      kind: app
+      app: notepad
+      aliases:
+      - notepad
+      - sổ tay
+    browser:
+      label: trình duyệt
+      kind: app
+      app: msedge
+      aliases:
+      - trình duyệt
+      - edge
+      - microsoft edge
+    chrome:
+      label: Chrome
+      kind: app
+      app: chrome
+      aliases:
+      - chrome
+      - google chrome
+    zalo:
+      label: Zalo
+      kind: app
+      app: Zalo
+      aliases:
+      - zalo
+      - za lo
+      - da lo
+    messenger:
+      label: Messenger
+      kind: url
+      url: https://www.messenger.com
+      aliases:
+      - messenger
+      - facebook messenger
+    facebook:
+      label: Facebook
+      kind: url
+      url: https://www.facebook.com
+      aliases:
+      - facebook
+      - phây búc
+    calculator:
+      label: Máy tính
+      kind: app
+      app: calc
+      aliases:
+      - máy tính
+      - calculator
+    youtube:
+      label: YouTube
+      kind: url
+      url: https://www.youtube.com
+      aliases:
+      - youtube
+      - you tube
+      - youtube com
+      - du tu be
+      - du tube
+      - du túp bê
+    google:
+      label: Google
+      kind: url
+      url: https://www.google.com
+      aliases:
+      - google
+      - gg
+      - g g
+      - gờ gờ
+      - gờ gồ
+      - gụ gồ
+      - gu gồ
+phrases:
+- Tôi cần hỗ trợ
+- Xin chờ một chút
+- Đồng ý / Có
+- Không / Chưa cần
+- Mở tài liệu
+- Đọc lại giúp tôi
+- Tôi muốn nghỉ một chút
+- Cảm ơn bạn
+telemetry:
+  log_dir: logs
+  benchmark_interval_sec: 0.25
+evaluation:
+  scenarios:
+  - Ánh sáng đủ · gần
+  - Ánh sáng đủ · xa
+  - Ánh sáng yếu · gần
+  - Ánh sáng yếu · xa
+accessibility:
+  break_reminder_enabled: true
+  break_interval_min: 20
+  break_idle_reset_sec: 60
+  guidance_min_interval_sec: 0.65
+  guidance_repeat_interval_sec: 2.5
+  hover_read_delay_sec: 0.55
+  system_hover_readout_enabled: true
+  system_hover_dwell_sec: 0.65
+  system_hover_poll_sec: 0.3
+  system_hover_min_interval_sec: 1.15
+  prediction_words:
+  - cần
+  - giúp
+  - nước
+  - ăn
+  - uống
+  - đau
+  - mệt
+  - nóng
+  - lạnh
+  - nghỉ
+  - nhà vệ sinh
+  - gọi người thân
+  - cảm ơn
+system_control:
+  tracking_source: hand
+  tracking_timeout_sec: 1.5
+  cursor_move_duration_sec: 0.025
+  hand_cursor_deadzone: 0.008
+  cursor_zone_percent: 100.0
+  cursor_sensitivity: 0.6
+  cursor_speed: 0.5
+  cursor_settle_sec: 0.8
+  precision_slowdown_enabled: true
+  precision_mode_enabled: true
+  precision_slowdown_factor: 0.45
+  precision_radius_px: 180
+  precision_attraction_radius_px: 42
+  precision_attraction_strength: 0.12
+  precision_exit_delay_sec: 0.25
+  precision_attraction_max_step_px: 9
+  user_profile: mobility
+  setup_complete: true
+  blind_mode: false
+  webcam_enabled: true
+  microphone_enabled: true
+  scroll_amount: 3
+  global_escape_hotkey: true
+  global_gesture_actions:
+    MIDDLE_CURL: click_right
+    THUMB_CURL: double_click
+  gesture_modes:
+    aac:
+      VICTORY: scroll_down
+      POINT_INDEX: scroll_up
+      OPEN_PALM: click_left
+      MIDDLE_CURL: click_right
+      THUMB_CURL: double_click
+      INDEX_CURL: click_left
+    left:
+      INDEX_CURL: click_left
+      MIDDLE_CURL: click_right
+      THUMB_CURL: double_click
+    right:
+      MIDDLE_CURL: click_right
+      INDEX_CURL: click_left
+      THUMB_CURL: double_click
+    double:
+      THUMB_CURL: double_click
+      INDEX_CURL: click_left
+      MIDDLE_CURL: click_right
+    scroll:
+      VICTORY: scroll_up
+      POINT_INDEX: scroll_down
+      INDEX_CURL: click_left
+      MIDDLE_CURL: click_right
+      THUMB_CURL: double_click
+    drag:
+      FIST: mouse_down
+      OPEN_PALM: mouse_up
+      INDEX_CURL: click_left
+      MIDDLE_CURL: click_right
+      THUMB_CURL: double_click
+  shortcuts:
+    switch_window:
+    - alt
+    - tab
+    next_tab:
+    - ctrl
+    - tab
+    previous_tab:
+    - ctrl
+    - shift
+    - tab
+    close_window:
+    - alt
+    - f4
+    minimize_window:
+    - win
+    - down
+    copy:
+    - ctrl
+    - c
+    paste:
+    - ctrl
+    - v
+gaze_control:
+  enabled: false
+  gaze_smoothing: 0.09500000000000003
+  gaze_deadzone: 0.035
+  calibration_frames: 12
+  gaze_sensitivity: 1.7
+  gaze_weight: 0.02
+  mar_smoothing: 0.35
+  mar_threshold: 0.3
+  mouth_hold_sec: 0.12
+  mouth_drag_hold_sec: 0.55
+  mouth_long_open_sec: 1.0
+  cooldown_sec: 0.8
+  tracking_timeout_sec: 1.5
+  enable_mouth_click: true
+  enable_mouth_drag: true
+  eye_closed_ear: 0.16
+  eye_open_ear: 0.19
+  wink_hold_sec: 0.3
+  eye_cooldown_sec: 0.8
+  eye_smoothing: 0.45
+  head_tilt_threshold: 0.24
+  head_tilt_up_sign: 1
+  head_gesture_hold_sec: 0.4
+  head_cooldown_sec: 0.45
+  head_scroll_repeat_sec: 0.7
+  mouth_long_action: none
+  calibration_center:
+    gaze_x: 0.5141728084647053
+    gaze_y: 0.47898356636652417
+    yaw: 0.0032213674616526837
+    pitch: 0.4371146077924018
+  enable_gaze_dwell: true

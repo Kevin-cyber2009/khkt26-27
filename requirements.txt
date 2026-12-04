@@ -1,0 +1,20 @@
+# Core user interface, camera and landmark processing
+numpy>=1.24,<2
+opencv-contrib-python>=4.8,<5
+mediapipe==0.10.21
+PyYAML>=6.0
+PySide6>=6.7,<7
+
+# Optional local speech and telemetry modules (all processing stays on device)
+vosk>=0.3.45
+pyttsx3>=2.90
+psutil>=5.9
+# Optional offline Vietnamese TTS. Piper engine is GPL-3.0-or-later.
+piper-tts>=1.5,<2
+
+# Optional real Windows input and accessibility helpers
+pyautogui>=0.9.54
+keyboard>=0.13.5
+# Optional Windows UI Automation: reads the name of controls in other applications for blind mode.
+uiautomation>=2.0.29; platform_system == "Windows"
+sounddevice>=0.4.6

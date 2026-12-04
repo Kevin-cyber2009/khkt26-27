@@ -1,0 +1,3 @@
+# Optional local Whisper engine (Vosk remains the default).
+# Install with the project interpreter: python -m pip install -r requirements-whisper.txt
+faster-whisper>=1.1.0

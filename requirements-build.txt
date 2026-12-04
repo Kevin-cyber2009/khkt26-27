@@ -1,0 +1,2 @@
+# Optional packaging tools; install only when creating a Windows release folder.
+PyInstaller>=6.10,<7

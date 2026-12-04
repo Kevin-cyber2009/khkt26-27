@@ -1,0 +1,30 @@
+# Python environment and generated cache
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Build and portable release output
+/build/
+/dist/
+/.dist/
+/installer/output/
+*.zip
+*.exe
+
+# Local AI models and user/session data
+/models/
+/data/
+/logs/
+
+# Local editor settings and research artifacts may contain personal information
+/.vscode/
+/report_asset_check/
+/*.docx
+/*.lnk
+
+# Local secrets
+.env
+.env.*
+!.env.example
