@@ -14,6 +14,7 @@ class MiniHudWindow(QWidget):
     expand_requested = Signal()
     emergency_requested = Signal()
     input_mode_selected = Signal(str)
+    dwell_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -23,7 +24,7 @@ class MiniHudWindow(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedSize(560, 58)
+        self.setFixedSize(720, 58)
         self.setStyleSheet("""
             QWidget { background:#0b1220; color:#f3f7fc; font-family:'Segoe UI'; font-size:9pt; }
             QLabel#badge { border-radius:6px; padding:5px; font-weight:800; }
@@ -63,6 +64,12 @@ class MiniHudWindow(QWidget):
         self.progress.setFixedWidth(70)
         layout.addWidget(self.progress)
 
+        self.dwell_button = QPushButton("Giữ yên: TẮT")
+        self.dwell_button.setCheckable(True)
+        self.dwell_button.setFixedWidth(128)
+        self.dwell_button.toggled.connect(self._on_dwell_toggled)
+        layout.addWidget(self.dwell_button)
+
         self.status_text = QLabel("Sẵn sàng")
         self.status_text.setMinimumWidth(0)
         self.status_text.setMaximumWidth(102)
@@ -70,13 +77,13 @@ class MiniHudWindow(QWidget):
         layout.addWidget(self.status_text, 1)
 
         self.expand_button = QPushButton("Mở rộng")
-        self.expand_button.setFixedWidth(78)
+        self.expand_button.setFixedWidth(80)
         self.expand_button.clicked.connect(self.expand_requested.emit)
         layout.addWidget(self.expand_button)
 
         self.emergency_button = QPushButton("DỪNG · ESC")
         self.emergency_button.setObjectName("danger")
-        self.emergency_button.setFixedWidth(100)
+        self.emergency_button.setFixedWidth(105)
         self.emergency_button.clicked.connect(self.emergency_requested.emit)
         layout.addWidget(self.emergency_button)
 
@@ -88,7 +95,7 @@ class MiniHudWindow(QWidget):
 
     def sync_state(self, mode_text: str, mode_color: str,
                    input_mode_data: Any, progress_pct: int,
-                   status_text: str) -> None:
+                   status_text: str, dwell_enabled: bool | None = None) -> None:
         """Update visible state while preserving the user's current selection."""
         self.status_badge.setText(str(mode_text))
         self.status_badge.setToolTip(str(mode_text))
@@ -102,6 +109,24 @@ class MiniHudWindow(QWidget):
         self.progress.setValue(max(0, min(100, int(progress_pct))))
         self.status_text.setText(str(status_text))
         self.status_text.setToolTip(str(status_text))
+        if dwell_enabled is not None and self.dwell_button.isChecked() != dwell_enabled:
+            self.dwell_button.blockSignals(True)
+            self.dwell_button.setChecked(dwell_enabled)
+            self.dwell_button.blockSignals(False)
+        self._style_dwell_button(self.dwell_button.isChecked())
+
+    def _on_dwell_toggled(self, enabled: bool) -> None:
+        """Reflect and forward a user change to the main-window checkbox."""
+        self._style_dwell_button(enabled)
+        self.dwell_toggled.emit(bool(enabled))
+
+    def _style_dwell_button(self, enabled: bool) -> None:
+        self.dwell_button.setText("Giữ yên: BẬT" if enabled else "Giữ yên: TẮT")
+        background = "#126b5b" if enabled else "#17243a"
+        border = "#35d1b5" if enabled else "#38506e"
+        self.dwell_button.setStyleSheet(
+            f"background:{background};border:1px solid {border};border-radius:6px;"
+            "padding:5px;font-weight:700")
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

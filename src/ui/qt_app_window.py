@@ -251,10 +251,11 @@ class AACWindow(QMainWindow):
         self._escape_hook = None
         self._make_ui()
         self.dwell_overlay = DwellRingOverlay()
-        self.mini_hud = MiniHudWindow(self)
+        self.mini_hud = MiniHudWindow(None)
         self.mini_hud.expand_requested.connect(self._expand_from_hud)
         self.mini_hud.emergency_requested.connect(self.emergency)
         self.mini_hud.input_mode_selected.connect(self._select_input_mode)
+        self.mini_hud.dwell_toggled.connect(self.gaze_dwell_toggle.setChecked)
         self.gaze_cursor.set_filter_mode(
             self.cursor_filter_mode,
             min_cutoff=float(self._vision_cfg.get("one_euro_min_cutoff", 1.0)),
@@ -939,8 +940,7 @@ class AACWindow(QMainWindow):
         self.dwell_overlay.update_ring(x, y, state.progress, state.active)
         if state.triggered:
             self._precision_interaction = True
-            self._activate_focus_or(self.controller.click_left, "Giữ yên · click trái",
-                                    release_inputs=False)
+            self._activate_focus_or(self.controller.click_left, "Giữ yên · click trái")
             self._event("Giữ yên · click trái")
             self._face_feedback("Giữ yên · click trái")
 
@@ -955,6 +955,7 @@ class AACWindow(QMainWindow):
             self.mode_label.text(), getattr(self, "_mode_color", "#176b3a"),
             self.input_mode.currentData(), progress,
             self.response_label.text() or self.gesture_label.text(),
+            self.gaze_dwell_toggle.isChecked(),
         )
 
     def _minimize_to_hud(self) -> None:
@@ -962,8 +963,11 @@ class AACWindow(QMainWindow):
         screen = QApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
-            self.mini_hud.move(area.left() + (area.width() - self.mini_hud.width()) // 2,
-                               area.top() + 12)
+            x = area.left() + (area.width() - self.mini_hud.width()) // 2
+            y = area.top() + 12
+            x = max(area.left(), min(x, area.right() - self.mini_hud.width() + 1))
+            y = max(area.top(), min(y, area.bottom() - self.mini_hud.height() + 1))
+            self.mini_hud.move(x, y)
         self._sync_mini_hud()
         self.hide()
         self.mini_hud.show()
@@ -989,8 +993,7 @@ class AACWindow(QMainWindow):
         self._event(message)
         if self.blind_toggle.isChecked(): self._speak(message)
 
-    def _activate_focus_or(self, callback: Any, label: str, *,
-                           release_inputs: bool = True) -> None:
+    def _activate_focus_or(self, callback: Any, label: str) -> None:
         """In safe mode, activate the Qt button under the simulated pointer."""
         widget = self._focused_widget
         if not self.controller.live and widget is not None and widget.isEnabled():
@@ -1000,12 +1003,8 @@ class AACWindow(QMainWindow):
             message = "Đã chọn: " + widget.text()
             self._event(message)
             if self.blind_toggle.isChecked(): self._speak(message)
-            if release_inputs:
-                self._release_transient_inputs()
             return
         self._action(callback, label)
-        if release_inputs:
-            self._release_transient_inputs()
 
     def _update_virtual_focus(self, x: float, y: float, now: float, allow_dwell: bool = True) -> None:
         """Map normalized virtual desktop coordinates to an app button and dwell state."""
@@ -1335,6 +1334,12 @@ class AACWindow(QMainWindow):
                                      "Chuột thật đã bật")
             else:
                 self._voice_feedback("Không bật được chuột thật: " + self.controller.last_action)
+            return
+        if action in {"dwell_on", "dwell_off"}:
+            enabled = action == "dwell_on"
+            self.gaze_dwell_toggle.setChecked(enabled)
+            self._voice_feedback("Đã bật giữ yên để click" if enabled else
+                                 "Đã tắt giữ yên để click. Bạn có thể nghỉ con trỏ để đọc")
             return
         if action == "cancel" and self.mic_toggle.isChecked():
             self._cancel_voice_request()
@@ -2016,7 +2021,7 @@ class AACWindow(QMainWindow):
             layout.addWidget(self._practice_label)
             self._practice_progress = QProgressBar(); self._practice_progress.setRange(0, 100)
             self._practice_progress.setFormat("Giữ ổn định · %p%%"); layout.addWidget(self._practice_progress)
-            legend = QLabel("Gập ngón trỏ: click trái · gập ngón giữa: click phải · cụp ngón cái: nháy đúp\nXòe tay: click trái · ngón trỏ/chữ V: cuộn lên/xuống")
+            legend = QLabel("Gập ngón trỏ: click trái · gập ngón giữa: click phải · cụp ngón cái: nháy đúp\nXòe tay: rê con trỏ an toàn (không click) · ngón trỏ/chữ V: cuộn lên/xuống")
             legend.setWordWrap(True); layout.addWidget(legend)
             close = QPushButton("Đóng"); close.clicked.connect(dialog.close); layout.addWidget(close)
             self._practice_dialog = dialog

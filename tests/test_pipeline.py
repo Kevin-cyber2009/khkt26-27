@@ -813,10 +813,12 @@ def test_gaze_cursor_one_euro_steady_fast_and_live_reconfiguration():
 
 
 def test_vision_worker_disabled_latest_reconfigure_and_stop():
-    from PySide6.QtCore import QCoreApplication
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
     from src.vision.vision_worker import VisionWorker
 
-    app = QCoreApplication.instance() or QCoreApplication([])
+    app = QApplication.instance() or QApplication([])
     worker = VisionWorker(0, 640, 480, enabled=False)
     worker.start()
     deadline = __import__("time").monotonic() + 1.0
@@ -884,3 +886,100 @@ def test_spatial_dwell_click_resets_anchor_when_pointer_drifts_out():
     assert after_drift.progress == 0. and after_drift.anchor == (6., 0.)
     assert not dwell.update((6., 0.), 11.5).triggered
     assert dwell.update((6., 0.), 11.6).triggered
+
+
+def test_mini_hud_is_independent_and_syncs_dwell_without_emitting():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QWidget
+    from src.ui.mini_hud import MiniHudWindow
+
+    app = QApplication.instance() or QApplication([])
+    main = QWidget()
+    hud = MiniHudWindow(None)
+    emitted = []
+    hud.dwell_toggled.connect(emitted.append)
+    main.show()
+    hud.show()
+    app.processEvents()
+    main.hide()
+    app.processEvents()
+    assert hud.parentWidget() is None
+    assert hud.isVisible()
+    assert hud.width() >= 720
+    assert hud.emergency_button.geometry().right() < hud.width()
+
+    hud.sync_state("LIVE", "#176b3a", "hand", 0, "Sẵn sàng", True)
+    assert hud.dwell_button.isChecked()
+    assert hud.dwell_button.text() == "Giữ yên: BẬT"
+    assert emitted == []
+    hud.dwell_button.click()
+    assert emitted == [False]
+    assert hud.dwell_button.text() == "Giữ yên: TẮT"
+    hud.close()
+    main.close()
+    app.processEvents()
+
+
+def test_dwell_default_is_off_and_open_palm_does_not_click():
+    config = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    assert config["gaze_control"]["enable_gaze_dwell"] is False
+    gestures = config["vision"]["gesture_actions"]
+    assert gestures["INDEX_CURL"] == "click_left"
+    assert gestures.get("OPEN_PALM") != "click_left"
+    for name, mapping in config["system_control"]["gesture_modes"].items():
+        if name != "drag":
+            assert mapping.get("OPEN_PALM") != "click_left"
+    assert config["system_control"]["gesture_modes"]["drag"]["OPEN_PALM"] == "mouse_up"
+
+
+def test_dwell_voice_aliases_resolve_without_collisions():
+    from src.speech.voice_commands import DEFAULT_VOICE_COMMANDS
+
+    config = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    router = VoiceCommandRouter(config["speech"]["voice_commands"])
+    assert router.resolve("bật giữ nhìn") == "dwell_on"
+    assert router.resolve("tắt giữ nhìn") == "dwell_off"
+
+    owners = {}
+    for action, aliases in router.commands.items():
+        for alias in aliases:
+            normalized = normalize_vietnamese(alias)
+            owners.setdefault(normalized, set()).add(action)
+    assert all(len(actions) == 1 for actions in owners.values())
+    assert "dwell_on" in DEFAULT_VOICE_COMMANDS
+    assert "khóa tự click" in DEFAULT_VOICE_COMMANDS["dwell_off"]
+
+
+def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monkeypatch):
+    import app as app_module
+
+    resource = tmp_path / "resource"
+    user = tmp_path / "user"
+    defaults_dir = resource / "config"
+    user_dir = user / "config"
+    defaults_dir.mkdir(parents=True)
+    user_dir.mkdir(parents=True)
+    defaults = {
+        "app": {"dry_run": False, "live_cursor": True},
+        "speech": {"tts_enabled": True, "input_mode": "voice",
+                   "voice_commands": {"live_on": ["bật chuột thật"]}},
+        "vision": {"gesture_actions": {"INDEX_CURL": "click_left"}},
+    }
+    legacy = {
+        "app": {"dry_run": False, "live_cursor": True},
+        "speech": {"tts_enabled": True, "input_mode": "voice",
+                   "voice_commands": {"live_on": ["bật chuột thật"]}},
+        "vision": {"gesture_actions": {
+            "OPEN_PALM": "click_left", "INDEX_CURL": "click_left"}},
+        "system_control": {"gesture_modes": {"aac": {
+            "OPEN_PALM": "click_left", "INDEX_CURL": "click_left"}}},
+    }
+    (defaults_dir / "settings.yaml").write_text(yaml.safe_dump(defaults), encoding="utf-8")
+    (user_dir / "settings.yaml").write_text(yaml.safe_dump(legacy), encoding="utf-8")
+    monkeypatch.setattr(app_module, "application_directory", lambda: resource)
+    monkeypatch.setattr(app_module, "user_data_directory", lambda: user)
+
+    migrated = app_module.load_config()
+    assert migrated["vision"]["gesture_actions"] == {"INDEX_CURL": "click_left"}
+    assert migrated["system_control"]["gesture_modes"]["aac"] == {"INDEX_CURL": "click_left"}

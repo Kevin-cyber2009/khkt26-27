@@ -51,14 +51,27 @@ def load_config()->dict:
             changed=True
         # Retire removed hand shortcuts from migrated user configurations.
         system=config.setdefault("system_control",{})
+        vision_config=config.setdefault("vision",{})
+        vision_actions=vision_config.setdefault("gesture_actions",{})
+        if (vision_actions.get("OPEN_PALM") == "click_left"
+                and "INDEX_CURL" in vision_actions):
+            vision_actions.pop("OPEN_PALM",None)
+            changed=True
+        gesture_modes=system.setdefault("gesture_modes",{})
+        aac_actions=gesture_modes.get("aac",{})
+        if (isinstance(aac_actions,dict)
+                and aac_actions.get("OPEN_PALM") == "click_left"
+                and "INDEX_CURL" in aac_actions):
+            aac_actions.pop("OPEN_PALM",None)
+            changed=True
         if path != default_path and system.get("cursor_move_duration_sec") == 0.025:
             system["cursor_move_duration_sec"] = 0.0
             changed=True
         removed_gestures={"THREE_FINGERS":"toggle_context", "FIST":"pause_toggle",
                           "THUMB_UP":"speak_status"}
         action_maps=[system.setdefault("global_gesture_actions",{}),
-                     config.setdefault("vision",{}).setdefault("gesture_actions",{})]
-        action_maps.extend(system.setdefault("gesture_modes",{}).values())
+                     vision_actions]
+        action_maps.extend(gesture_modes.values())
         for action_map in action_maps:
             if not isinstance(action_map,dict):
                 continue

@@ -24,7 +24,6 @@ vision:
   gesture_actions:
     VICTORY: scroll_down
     POINT_INDEX: scroll_up
-    OPEN_PALM: click_left
     INDEX_CURL: click_left
   finger_length_ref: 0.0
 speech:
@@ -118,6 +117,13 @@ speech:
     - tắt chuột thật
     - tắt điều khiển thật
     - ngừng điều khiển thật
+    dwell_on:
+    - bật giữ nhìn
+    - bật tự click
+    dwell_off:
+    - tắt giữ nhìn
+    - tắt tự click
+    - khóa tự click
     click_left:
     - click trái
     - nhấn trái
@@ -379,7 +385,6 @@ system_control:
     aac:
       VICTORY: scroll_down
       POINT_INDEX: scroll_up
-      OPEN_PALM: click_left
       MIDDLE_CURL: click_right
       THUMB_CURL: double_click
       INDEX_CURL: click_left
@@ -462,4 +467,4 @@ gaze_control:
     gaze_y: 0.47898356636652417
     yaw: 0.0032213674616526837
     pitch: 0.4371146077924018
-  enable_gaze_dwell: true
+  enable_gaze_dwell: false

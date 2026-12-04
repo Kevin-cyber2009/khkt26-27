@@ -23,6 +23,8 @@ DEFAULT_VOICE_COMMANDS: dict[str, list[str]] = {
     "precision_off": ["tốc độ bình thường", "tắt chế độ chính xác", "tắt chậm lại"],
     "live_on": ["bật chuột thật", "bật điều khiển thật", "tiếp tục điều khiển thật"],
     "live_off": ["tắt chuột thật", "tắt điều khiển thật", "ngừng điều khiển thật"],
+    "dwell_on": ["bật giữ nhìn", "bật tự click"],
+    "dwell_off": ["tắt giữ nhìn", "tắt tự click", "khóa tự click"],
     "start_dictation": ["bật chế độ nhập chữ", "bắt đầu nhập chữ", "bật nhập chữ",
                          "bắt đầu đọc chính tả", "đọc chính tả", "gõ chữ bằng giọng nói"],
     "stop_dictation": ["dừng gõ", "dừng nhập chữ", "chuyển sang lệnh", "chế độ lệnh thoại", "lệnh thoại"],
