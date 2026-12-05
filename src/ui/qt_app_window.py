@@ -33,6 +33,7 @@ from src.speech.tts_offline import OfflineTTS
 from src.speech.tts_worker import SpeechWorker
 from src.speech.guidance import AnnouncementGate
 from src.speech.voice_commands import VoiceCommandRouter, mode_when_microphone_enabled
+from src.speech.whisper_offline import discover_whisper_models
 from src.telemetry.benchmark import BenchmarkLogger
 from src.telemetry.evaluation import EvaluationLogger, GestureActionRouter
 from src.vision.calibration import derive_hand_calibration
@@ -342,14 +343,29 @@ class AACWindow(QMainWindow):
         self.camera_toggle.toggled.connect(self._toggle_camera)
         device_row.addWidget(self.camera_toggle)
         self.stt_engine_select = QComboBox()
-        self.stt_engine_select.addItem("Vosk · nhẹ", "vosk")
-        self.stt_engine_select.addItem("Whisper · so sánh", "whisper")
-        engine_index = self.stt_engine_select.findData(self._stt_engine)
-        self.stt_engine_select.setCurrentIndex(engine_index if engine_index >= 0 else 0)
+        self.stt_engine_select.addItem("Vosk · nhẹ", ("vosk", ""))
+        self._whisper_model_options = discover_whisper_models(
+            self.project_dir / "models", self._speech_cfg.get("whisper_model_dir"))
+        for model_label, model_path in self._whisper_model_options:
+            self.stt_engine_select.addItem(model_label, ("whisper", model_path))
+        selected_index = 0
+        configured_model = str(self._speech_cfg.get("whisper_model_dir", ""))
+        for index in range(self.stt_engine_select.count()):
+            item_engine, item_path = self.stt_engine_select.itemData(index)
+            if item_engine != self._stt_engine:
+                continue
+            if item_engine == "vosk" or self._model_path_key(item_path) == self._model_path_key(configured_model):
+                selected_index = index
+                break
+        self.stt_engine_select.setCurrentIndex(selected_index)
         self.stt_engine_select.currentIndexChanged.connect(self._change_stt_engine)
-        device_row.addWidget(QLabel("Giọng nói")); self.stt_engine_select.setMaximumWidth(160); device_row.addWidget(self.stt_engine_select)
+        device_row.addWidget(QLabel("Nhận dạng"))
+        self.stt_engine_select.setMinimumWidth(145)
+        self.stt_engine_select.setMaximumWidth(205)
+        self.stt_engine_select.setToolTip("Chọn bộ nhận dạng và model Whisper/PhoWhisper đã có trên máy")
+        device_row.addWidget(self.stt_engine_select)
         self.mic_device_select = QComboBox()
-        self.mic_device_select.setMaximumWidth(190)
+        self.mic_device_select.setMaximumWidth(155)
         self.mic_device_select.setMinimumContentsLength(12)
         self.mic_device_select.setToolTip("Chọn đúng micro đang dùng để tăng độ rõ khi nhận dạng giọng nói")
         self.mic_device_select.addItem("Micro mặc định", None)
@@ -369,12 +385,12 @@ class AACWindow(QMainWindow):
         selected_index = self.mic_device_select.findData(selected_device)
         self.mic_device_select.setCurrentIndex(selected_index if selected_index >= 0 else 0)
         self.mic_device_select.currentIndexChanged.connect(self._change_microphone_device)
-        device_row.addWidget(QLabel("Thiết bị")); device_row.addWidget(self.mic_device_select)
-        self.mic_toggle = QCheckBox("Bật micro")
+        device_row.addWidget(self.mic_device_select)
+        self.mic_toggle = QCheckBox("Micro")
         self.mic_toggle.setChecked(False)
         self.mic_toggle.toggled.connect(self._toggle_microphone)
         device_row.addWidget(self.mic_toggle)
-        self.listen_test_toggle = QCheckBox("Nghe thử · không chạy lệnh")
+        self.listen_test_toggle = QCheckBox("Nghe thử")
         self.listen_test_toggle.setChecked(self._voice_test_mode)
         self.listen_test_toggle.setToolTip("Hiện câu mà Vosk/Whisper nghe được nhưng không mở ứng dụng, click hoặc gõ chữ.")
         self.listen_test_toggle.toggled.connect(self._toggle_listen_test)
@@ -1171,14 +1187,29 @@ class AACWindow(QMainWindow):
         self._save_config()
         self._event("Đang đổi webcam…")
 
-    def _create_stt(self, engine: str):
+    def _model_path_key(self, model_path: str | Path | None) -> str:
+        """Normalize a configured or project-relative model path for comparisons."""
+        raw = str(model_path or "").strip()
+        if not raw:
+            return ""
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = self.project_dir / path
+        return os.path.normcase(str(path.resolve()))
+
+    def _create_stt(self, engine: str, model_path: str | None = None):
         """Create the selected offline recognizer using local model paths only."""
         if engine == "whisper":
             from src.speech.whisper_offline import OfflineWhisperSTT
             whisper_config = dict(self._speech_cfg.get("whisper", {}))
             whisper_config["input_device"] = self._stt_args.get("input_device")
+            configured_path = model_path or self._stt_args.get(
+                "whisper_model_dir", "models/whisper-small-ct2")
+            resolved_path = Path(configured_path).expanduser()
+            if not resolved_path.is_absolute():
+                resolved_path = self.project_dir / resolved_path
             return OfflineWhisperSTT(
-                self._stt_args.get("whisper_model_dir", "models/whisper-small-ct2"),
+                str(resolved_path),
                 whisper_config,
             )
         return OfflineSTT(
@@ -1210,21 +1241,34 @@ class AACWindow(QMainWindow):
             self.stt.set_suspended(active, float(self._speech_cfg.get("tts_echo_tail_sec", .65)))
 
     def _change_stt_engine(self, _index: int) -> None:
-        """Switch recognizers without leaving two microphone streams open."""
-        engine = str(self.stt_engine_select.currentData() or "vosk")
-        if engine == self._stt_engine:
+        """Switch engine/model without overlapping microphone streams."""
+        selection = self.stt_engine_select.currentData()
+        if isinstance(selection, tuple) and len(selection) == 2:
+            engine, model_path = str(selection[0]), str(selection[1])
+        else:
+            engine, model_path = str(selection or "vosk"), ""
+        current_model = str(self._speech_cfg.get("whisper_model_dir", ""))
+        same_model = (engine != "whisper" or
+                      self._model_path_key(model_path) == self._model_path_key(current_model))
+        if engine == self._stt_engine and same_model:
             return
         listening = self.mic_toggle.isChecked()
         self.stt.stop()
         self._stt_engine = engine
         self._speech_cfg["stt_engine"] = engine
-        self.stt = self._create_stt(engine)
+        if engine == "whisper" and model_path:
+            self._speech_cfg["whisper_model_dir"] = model_path
+            resolved_path = Path(model_path).expanduser()
+            if not resolved_path.is_absolute():
+                resolved_path = self.project_dir / resolved_path
+            self._stt_args["whisper_model_dir"] = str(resolved_path)
+        self.stt = self._create_stt(engine, model_path if engine == "whisper" else None)
         if getattr(self, "_tts_active", False):
             self.stt.set_suspended(True, float(self._speech_cfg.get("tts_echo_tail_sec", .65)))
         if listening:
             self.stt.start(self._speech_bridge.transcript.emit)
         self.mic_status.setText(self.stt.status)
-        self._event("Đã chuyển nhận dạng giọng nói sang " + ("Whisper cục bộ" if engine == "whisper" else "Vosk cục bộ"))
+        self._event(f"Đã chuyển bộ nhận dạng sang {self.stt_engine_select.currentText()}")
         self._save_config()
 
     def _toggle_microphone(self, enabled: bool) -> None:

@@ -29,11 +29,11 @@ vision:
 speech:
   stt_enabled: false
   stt_engine: whisper
-  input_mode: voice
+  input_mode: dictation
   input_device: 1
   listen_test_mode: false
   vosk_model_dir: models/vosk-vi
-  whisper_model_dir: models/whisper-small-ct2
+  whisper_model_dir: models/phowhisper-small-ct2
   whisper:
     device: cpu
     compute_type: int8
@@ -373,7 +373,7 @@ system_control:
   precision_attraction_max_step_px: 9
   user_profile: mobility
   setup_complete: true
-  blind_mode: false
+  blind_mode: true
   webcam_enabled: true
   microphone_enabled: true
   scroll_amount: 3

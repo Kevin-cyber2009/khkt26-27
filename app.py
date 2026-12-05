@@ -46,6 +46,12 @@ def load_config()->dict:
             if key not in speech and key in default_speech:
                 speech[key]=default_speech[key]
                 changed=True
+        # Keep an explicit per-user model choice; the bundled default is only
+        # copied above when the user has not selected a model yet.
+        selected_whisper_model=speech.get("whisper_model_dir")
+        if isinstance(selected_whisper_model,str) and selected_whisper_model != selected_whisper_model.strip():
+            speech["whisper_model_dir"]=selected_whisper_model.strip()
+            changed=True
         if speech.get("input_mode") == "scan":
             speech["input_mode"]="hand"
             changed=True

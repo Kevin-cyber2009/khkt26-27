@@ -963,12 +963,14 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
     defaults = {
         "app": {"dry_run": False, "live_cursor": True},
         "speech": {"tts_enabled": True, "input_mode": "voice",
+                   "whisper_model_dir": "models/phowhisper-small-ct2",
                    "voice_commands": {"live_on": ["bật chuột thật"]}},
         "vision": {"gesture_actions": {"INDEX_CURL": "click_left"}},
     }
     legacy = {
         "app": {"dry_run": False, "live_cursor": True},
         "speech": {"tts_enabled": True, "input_mode": "voice",
+                   "whisper_model_dir": "C:/models/custom-phowhisper",
                    "voice_commands": {"live_on": ["bật chuột thật"]}},
         "vision": {"gesture_actions": {
             "OPEN_PALM": "click_left", "INDEX_CURL": "click_left"}},
@@ -983,3 +985,34 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
     migrated = app_module.load_config()
     assert migrated["vision"]["gesture_actions"] == {"INDEX_CURL": "click_left"}
     assert migrated["system_control"]["gesture_modes"]["aac"] == {"INDEX_CURL": "click_left"}
+    assert migrated["speech"]["whisper_model_dir"] == "C:/models/custom-phowhisper"
+
+
+def test_discover_local_whisper_and_phowhisper_models(tmp_path):
+    from src.speech.whisper_offline import discover_whisper_models
+
+    root = tmp_path / "models"
+    folders = (
+        "phowhisper-small-ct2", "phowhisper-medium-ct2", "whisper-small-ct2",
+    )
+    for name in folders:
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / "model.bin").write_bytes(b"local-test")
+        (folder / "config.json").write_text("{}", encoding="utf-8")
+    for name in ("vosk-vi", "piper-vi", "incomplete-whisper"):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / "README").write_text("not a CTranslate2 model", encoding="utf-8")
+
+    discovered = discover_whisper_models(root)
+    assert discovered == [
+        ("PhoWhisper medium · tiếng Việt", "models/phowhisper-medium-ct2"),
+        ("PhoWhisper small · tiếng Việt", "models/phowhisper-small-ct2"),
+        ("Whisper small · đa ngôn ngữ", "models/whisper-small-ct2"),
+    ]
+    assert discover_whisper_models(root, "models/whisper-small-ct2") == discovered
+
+    with_custom = discover_whisper_models(root, "external/custom-model")
+    assert with_custom[-1] == ("Whisper · custom-model", "external/custom-model")
+    assert discover_whisper_models(root, "external/custom-model") == with_custom

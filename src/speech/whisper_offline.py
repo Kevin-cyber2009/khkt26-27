@@ -7,9 +7,73 @@ import inspect
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
+
+
+def _whisper_model_label(folder_name: str) -> str:
+    """Create a short Vietnamese label from a local model folder name."""
+    name = Path(folder_name).name
+    normalized = name.casefold().replace("_", "-")
+    for size in ("tiny", "base", "small", "medium", "large"):
+        if f"-{size}" in f"-{normalized}":
+            family = "PhoWhisper" if "phowhisper" in normalized else "Whisper"
+            language = "tiếng Việt" if family == "PhoWhisper" else "đa ngôn ngữ"
+            return f"{family} {size} · {language}"
+    if "phowhisper" in normalized:
+        return f"PhoWhisper · {name}"
+    return f"Whisper · {name}"
+
+
+def discover_whisper_models(
+    models_root: Path, configured_dir: str | None = None,
+) -> list[tuple[str, str]]:
+    """Find local CTranslate2 Whisper models and retain a configured custom path.
+
+    Discovered paths are project-relative (for example ``models/folder``), while
+    a configured path is preserved as written if it is not already discovered.
+    A model is recognized only when both required CTranslate2 files exist.
+    """
+    root = Path(models_root).expanduser()
+    discovered: list[tuple[str, str, str]] = []
+    known: set[str] = set()
+    if root.is_dir():
+        for folder in root.iterdir():
+            if not folder.is_dir():
+                continue
+            if not (folder / "model.bin").is_file() or not (folder / "config.json").is_file():
+                continue
+            resolved = str(folder.resolve())
+            known.add(resolved.casefold())
+            relative = (Path(root.name) / folder.name).as_posix()
+            discovered.append((_whisper_model_label(folder.name), relative, folder.name))
+
+    discovered.sort(key=lambda item: (
+        0 if "phowhisper" in item[2].casefold() else 1,
+        item[2].casefold(),
+        item[1].casefold(),
+    ))
+
+    configured = str(configured_dir).strip() if configured_dir is not None else ""
+    if configured:
+        configured_path = Path(configured).expanduser()
+        if configured_path.is_absolute():
+            configured_resolved = str(configured_path.resolve())
+        else:
+            # Accept both project-relative ``models/name`` and root-relative ``name``.
+            candidates = ((root.parent / configured_path).resolve(),
+                          (root / configured_path).resolve())
+            configured_resolved = next(
+                (str(candidate) for candidate in candidates
+                 if str(candidate).casefold() in known),
+                str(candidates[0]),
+            )
+        if configured_resolved.casefold() not in known:
+            discovered.append((_whisper_model_label(configured_path.name), configured,
+                               configured_path.name))
+    return [(label, path) for label, path, _name in discovered]
 
 
 class OfflineWhisperSTT:
