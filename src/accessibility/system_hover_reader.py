@@ -35,6 +35,7 @@ def _user32() -> Any:
 class _HoverSignals(QObject):
     announcement = Signal(str)
     candidate_changed = Signal(str)
+    focus_announcement = Signal(str)
     status = Signal(str)
 
 
@@ -51,6 +52,9 @@ class SystemHoverReader:
         "MenuItemControl": "Mục menu",
         "ListItemControl": "Mục danh sách",
         "HyperlinkControl": "Liên kết",
+        "ImageControl": "Biểu tượng",
+        "CustomControl": "Mục",
+        "GroupControl": "Nhóm",
         "SliderControl": "Thanh điều chỉnh",
         "TextControl": "Văn bản",
         "WindowControl": "Cửa sổ",
@@ -65,6 +69,7 @@ class SystemHoverReader:
         self._enabled = threading.Event()
         self._closed = threading.Event()
         self._thread: threading.Thread | None = None
+        self._last_target_identity: tuple[Any, ...] = ()
 
     def set_enabled(self, enabled: bool) -> None:
         """Enable or pause global hover announcements."""
@@ -115,6 +120,77 @@ class SystemHoverReader:
         text = re.sub(r"\s+", " ", str(value or "")).strip()
         return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
+    @classmethod
+    def _control_label(cls, item: Any) -> str:
+        """Return a control's accessible name, help text, or legacy name."""
+        for attribute in ("Name", "HelpText"):
+            try:
+                value = getattr(item, attribute, "")
+            except Exception:
+                value = ""
+            label = cls._clean(value)
+            if label:
+                return label
+        try:
+            return cls._clean(getattr(item.GetLegacyIAccessiblePattern(), "Name", ""))
+        except Exception:
+            return ""
+
+    @classmethod
+    def _control_value(cls, item: Any) -> str:
+        """Return safe text from a non-password edit or combo control."""
+        role = str(getattr(item, "ControlTypeName", "") or "")
+        if role not in {"EditControl", "ComboBoxControl"} or bool(getattr(item, "IsPassword", False)):
+            return ""
+        try:
+            value = getattr(item.GetValuePattern(), "Value", "")
+        except Exception:
+            value = ""
+        if not value:
+            try:
+                value = getattr(item.GetLegacyIAccessiblePattern(), "Value", "")
+            except Exception:
+                value = ""
+        return cls._clean(value, 80)
+
+    @staticmethod
+    def _bounds(item: Any) -> tuple[int, int, int, int]:
+        try:
+            rect = item.BoundingRectangle
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        except Exception:
+            return 0, 0, 0, 0
+
+    def _describe_control(self, item: Any, window_name: str = "") -> tuple[str, str] | None:
+        """Format one named UIA control, including searchable field contents."""
+        self._last_target_identity = ()
+        role = str(getattr(item, "ControlTypeName", "") or "")
+        allowed = {"ButtonControl", "ListItemControl", "MenuItemControl", "TabItemControl",
+                   "HyperlinkControl", "EditControl", "ImageControl", "CustomControl",
+                   "GroupControl", "ComboBoxControl", "CheckBoxControl", "RadioButtonControl",
+                   "SliderControl", "TextControl", "TreeItemControl"}
+        if role not in allowed:
+            return None
+        left, top, right, bottom = self._bounds(item)
+        if role in {"CustomControl", "GroupControl"} and right-left > 600 and bottom-top > 250:
+            return None
+        name = self._control_label(item)
+        if not name and role != "EditControl":
+            return None
+        value = self._control_value(item)
+        if role == "EditControl":
+            label = f": {name}" if name else ""
+            description = (f"Ô nhập liệu{label}, nội dung: {value}" if value else
+                           f"Ô nhập liệu{label}, đang trống")
+        elif role == "ComboBoxControl" and value:
+            description = f"Danh sách: {name}, nội dung: {value}"
+        else:
+            description = f"{self._ROLE_NAMES.get(role, 'Mục')}: {name}"
+        if window_name and name.casefold() not in window_name.casefold():
+            description = f"{window_name}. {description}"
+        self._last_target_identity = (role, name.casefold(), value.casefold(), left//8, top//8)
+        return role, self._clean(description, 160)
+
     def _describe_at(self, automation: Any, x: int, y: int) -> tuple[str, str] | None:
         control = automation.ControlFromPoint(x, y)
         if control is None:
@@ -147,15 +223,14 @@ class SystemHoverReader:
                 continue
 
         target: tuple[str, str] | None = None
-        ignored = {"PaneControl", "GroupControl", "CustomControl", "DocumentControl"}
+        self._last_target_identity = ()
         for item in chain:
             try:
                 role = str(item.ControlTypeName or "")
-                name = self._clean(item.Name)
             except Exception:
                 continue
-            if name and role not in ignored:
-                target = role, name
+            target = self._describe_control(item, window_name)
+            if target is not None:
                 break
 
         if target is None and window_name:
@@ -163,15 +238,7 @@ class SystemHoverReader:
         if target is None:
             return self._window_fallback(x, y)
 
-        role, name = target
-        role_name = self._ROLE_NAMES.get(role, "Mục")
-        if role == "WindowControl":
-            text = f"Cửa sổ {name}"
-        else:
-            text = f"{role_name}: {name}"
-            if window_name and name.casefold() not in window_name.casefold():
-                text = f"{window_name}. {text}"
-        return role, self._clean(text, 130)
+        return target
 
     def _run(self) -> None:
         if os.name != "nt":
@@ -188,6 +255,7 @@ class SystemHoverReader:
         candidate = ""
         candidate_since = 0.0
         announced = ""
+        focused_identity: tuple[Any, ...] = ()
         initializer = None
         try:
             if automation is not None:
@@ -204,14 +272,16 @@ class SystemHoverReader:
                         continue
                     position = self._cursor_position()
                     target = None
+                    target_identity: tuple[Any, ...] = ()
                     if position is not None:
                         try:
                             target = (self._describe_at(automation, *position)
                                       if automation is not None else
                                       self._window_fallback(*position))
+                            target_identity = self._last_target_identity or (target or ())
                         except Exception:
                             target = self._window_fallback(*position)
-                    key = f"{target[0]}:{target[1]}" if target else ""
+                    key = repr(target_identity) if target else ""
                     now = time.monotonic()
                     if key != candidate:
                         candidate, candidate_since = key, now
@@ -220,6 +290,25 @@ class SystemHoverReader:
                     elif key and key != announced and now - candidate_since >= self.dwell_sec:
                         self.signals.announcement.emit(target[1])
                         announced = key
+                    if automation is not None:
+                        focused = None
+                        try:
+                            focused = automation.GetFocusedControl()
+                        except Exception:
+                            pass
+                        next_focus_identity: tuple[Any, ...] = ()
+                        focused_description = None
+                        try:
+                            if (focused is not None and
+                                    int(getattr(focused, "ProcessId", 0) or 0) != self.own_process_id):
+                                focused_description = self._describe_control(focused)
+                                next_focus_identity = self._last_target_identity
+                        except Exception:
+                            focused_description = None
+                        if (next_focus_identity and next_focus_identity != focused_identity
+                                and focused_description):
+                            self.signals.focus_announcement.emit(focused_description[1])
+                        focused_identity = next_focus_identity
                     self._closed.wait(self.poll_sec)
             finally:
                 if initializer is not None:

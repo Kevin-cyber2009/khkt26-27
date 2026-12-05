@@ -51,7 +51,10 @@ def load_config()->dict:
         default_corrections=default_speech.get("asr_corrections",DEFAULT_ASR_CORRECTIONS)
         user_corrections=speech.get("asr_corrections",{})
         if isinstance(default_corrections,dict) and isinstance(user_corrections,dict):
-            merged_corrections=dict(default_corrections)
+            # Keep built-in phonetic fixes available even when a packaged or
+            # test settings file contains only a partial correction mapping.
+            merged_corrections=dict(DEFAULT_ASR_CORRECTIONS)
+            merged_corrections.update(default_corrections)
             merged_corrections.update(user_corrections)
             if merged_corrections != user_corrections:
                 speech["asr_corrections"]=merged_corrections

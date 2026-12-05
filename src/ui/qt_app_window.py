@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QCursor, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
@@ -140,6 +140,8 @@ class AACWindow(QMainWindow):
             poll_sec=float(self._accessibility_cfg.get("system_hover_poll_sec", .30)),
         )
         self.system_hover_reader.signals.announcement.connect(self._queue_system_hover_announcement)
+        self.system_hover_reader.signals.focus_announcement.connect(
+            self._on_system_focus_announcement)
         self.system_hover_reader.signals.candidate_changed.connect(self._system_hover_candidate_changed)
         self.system_hover_reader.signals.status.connect(self._system_hover_status)
 
@@ -325,7 +327,8 @@ class AACWindow(QMainWindow):
         header.addWidget(self.mode_label)
         self.mini_hud_button = QPushButton("Thu gọn thanh nổi")
         self.mini_hud_button.setToolTip("Thu cửa sổ chính thành thanh điều khiển nổi, luôn nổi trên các ứng dụng khác")
-        self.mini_hud_button.clicked.connect(self._minimize_to_hud)
+        self.mini_hud_button.clicked.connect(
+            lambda _checked=False: self._minimize_to_hud("top_right"))
         header.addWidget(self.mini_hud_button)
         root.addLayout(header)
 
@@ -876,6 +879,12 @@ class AACWindow(QMainWindow):
         if text and text == self._system_hover_candidate:
             self._pending_system_hover = text
 
+    def _on_system_focus_announcement(self, text: str) -> None:
+        """Read newly focused external controls while screen guidance is enabled."""
+        if text and self.blind_toggle.isChecked():
+            self.response_label.setText(text)
+            self._announce_guidance(text, force=True)
+
     def _system_hover_status(self, message: str) -> None:
         """Show UI Automation availability without interrupting the user."""
         if not self._closed:
@@ -973,8 +982,10 @@ class AACWindow(QMainWindow):
             self.gaze_dwell_toggle.isChecked(),
         )
 
-    def _minimize_to_hud(self, corner: str = "top_right") -> None:
+    def _minimize_to_hud(self, corner: str | bool = "top_right") -> None:
         """Hide the main window and show its non-activating floating controller."""
+        if not isinstance(corner, str):
+            corner = "top_right"
         screen = QApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
@@ -1065,6 +1076,21 @@ class AACWindow(QMainWindow):
             self._event(message)
             if self.blind_toggle.isChecked(): self._speak(message)
 
+    def _update_local_hover_readout(self, point: QPoint, now: float) -> None:
+        """Announce a stable in-app control under the virtual or physical pointer."""
+        target = QApplication.widgetAt(point)
+        readable, description = self._describe_local_control(target, point)
+        if readable is not self._hovered_control or description != self._hovered_control_description:
+            self._hovered_control = readable
+            self._hovered_control_description = description
+            self._hovered_control_announced = ""
+            self._hovered_control_since = now
+        delay = float(self._accessibility_cfg.get("hover_read_delay_sec", .35))
+        if (readable is not None and description and description != self._hovered_control_announced
+                and now - self._hovered_control_since >= delay):
+            if self._announce_guidance(description, now):
+                self._hovered_control_announced = description
+
     def _time_action(self, callback: Any, *args: Any, **kwargs: Any) -> Any:
         """Run one input action and save its execution latency for telemetry."""
         started = time.perf_counter()
@@ -1074,7 +1100,7 @@ class AACWindow(QMainWindow):
 
     @staticmethod
     def _describe_local_control(target: QWidget | None, global_point: QPoint) -> tuple[QWidget | None, str]:
-        """Build a short local readout for Qt controls without exposing typed text."""
+        """Build a short local readout for Qt controls and visible search text."""
         current = target
         for _ in range(7):
             if current is None:
@@ -1094,7 +1120,14 @@ class AACWindow(QMainWindow):
                 return current, f"Danh sách {text}" if text else "Không đọc được tên danh sách này"
             if isinstance(current, QLineEdit):
                 text = name or current.placeholderText().strip()
-                return current, f"Ô nhập {text}" if text else "Ô nhập liệu"
+                label = f"Ô nhập {text}" if text else "Ô nhập liệu"
+                if current.echoMode() == QLineEdit.EchoMode.Normal:
+                    content = " ".join(current.text().split())
+                    if content:
+                        if len(content) > 80:
+                            content = content[:79].rstrip() + "…"
+                        label += f", nội dung: {content}"
+                return current, label
             if isinstance(current, QSlider):
                 text = name or current.toolTip().strip()
                 return current, f"Thanh điều chỉnh {text}" if text else "Thanh điều chỉnh"
@@ -1528,17 +1561,29 @@ class AACWindow(QMainWindow):
         """Play a short sample so the user can verify their local audio output."""
         self._voice_feedback("Đây là giọng đọc của Project. Nếu bạn nghe thấy câu này, giọng đọc đang hoạt động.")
 
-    def _append_dictation(self, transcript: str, *, confirm: bool = True) -> None:
+    def _append_dictation(self, transcript: str, *, confirm: bool = True) -> bool:
         """Send recognized Vietnamese text to the currently focused Windows field."""
         from src.speech.voice_commands import join_dictation
         text = join_dictation(self._compose, transcript)
         if not text:
-            return
+            return False
         self._compose += text
-        if self.controller.live and self._time_action(self.controller.type_text, text):
-            self._external_text_sent += text
-            if confirm:
-                self._voice_feedback("\u0110\u00e3 nh\u1eadp ch\u1eef")
+        entered = False
+        if self.controller.live:
+            entered = bool(self._time_action(self.controller.type_text, text))
+            if entered:
+                self._external_text_sent += text
+        if confirm:
+            preview = " ".join(text.split())
+            if len(preview) > 80:
+                preview = preview[:79].rstrip() + "…"
+            if entered:
+                self._voice_feedback(f"Đã nhập: {preview}")
+            elif self.controller.live:
+                self._voice_feedback("Không thể nhập văn bản vào ô đang focus")
+            else:
+                self._voice_feedback(f"Đang thử nghiệm an toàn, đã nhận: {preview}")
+        return entered
 
     def _type_text(self, text: str) -> None:
         """Send a dictated edit token to the focused application in LIVE mode."""
@@ -1643,8 +1688,8 @@ class AACWindow(QMainWindow):
             if self.controller.stopped or self.controller.paused:
                 self._search_active = False
                 return
-            self._append_dictation(query, confirm=False)
-            if self.controller.live:
+            entered = self._append_dictation(query, confirm=False)
+            if self.controller.live and entered:
                 self._time_action(self.controller.press_key, "enter")
             self._search_active = False
             if previous_mode == "voice":
@@ -1653,7 +1698,15 @@ class AACWindow(QMainWindow):
                     self._suppress_mode_feedback = True
                     self.input_mode.setCurrentIndex(index)
                     self._suppress_mode_feedback = False
-            self._voice_feedback("\u0110\u00e3 g\u1eedi t\u00ecm ki\u1ebfm")
+            preview = " ".join(query.split())
+            if len(preview) > 80:
+                preview = preview[:79].rstrip() + "…"
+            if self.controller.live and entered:
+                self._voice_feedback(f"Đã tìm kiếm: {preview}")
+            elif self.controller.live:
+                self._voice_feedback("Không thể nhập từ khóa tìm kiếm")
+            else:
+                self._voice_feedback(f"Đang thử nghiệm an toàn, từ khóa: {preview}")
 
         QTimer.singleShot(150, send_query)
 
@@ -1924,6 +1977,18 @@ class AACWindow(QMainWindow):
         image, data, vision_status = self.vision_worker.latest()
         self._vision_status = vision_status
         now = time.monotonic()
+        if (self.blind_toggle.isChecked() and not self.controller.paused
+                and not self.controller.stopped):
+            if mode in {"hand", "gaze"} and not self.controller.live:
+                screen = QApplication.primaryScreen()
+                if screen is not None:
+                    area = screen.geometry()
+                    x, y = self.controller.virtual_cursor
+                    point = QPoint(area.left() + round(x * (area.width() - 1)),
+                                   area.top() + round(y * (area.height() - 1)))
+                    self._update_local_hover_readout(point, now)
+            else:
+                self._update_local_hover_readout(QCursor.pos(), now)
         if (self._pending_system_hover and
                 self._pending_system_hover == self._system_hover_candidate and
                 self.blind_toggle.isChecked() and not self._tts_active and

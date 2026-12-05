@@ -891,6 +891,7 @@ def test_spatial_dwell_click_resets_anchor_when_pointer_drifts_out():
 def test_mini_hud_is_independent_and_syncs_dwell_without_emitting():
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QWidget
     from src.ui.mini_hud import MiniHudWindow
 
@@ -906,6 +907,8 @@ def test_mini_hud_is_independent_and_syncs_dwell_without_emitting():
     app.processEvents()
     assert hud.parentWidget() is None
     assert hud.isVisible()
+    assert hud.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    assert not (hud.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
     assert hud.width() >= 720
     assert hud.emergency_button.geometry().right() < hud.width()
 
@@ -916,6 +919,30 @@ def test_mini_hud_is_independent_and_syncs_dwell_without_emitting():
     hud.dwell_button.click()
     assert emitted == [False]
     assert hud.dwell_button.text() == "Giữ yên: TẮT"
+
+    from src.ui.qt_app_window import AACWindow
+
+    class HudProbe:
+        def __init__(self):
+            self.position = None
+            self.shown = False
+            self.raised = False
+
+        def width(self): return 720
+        def height(self): return 58
+        def move(self, x, y): self.position = (x, y)
+        def show(self): self.shown = True
+        def raise_(self): self.raised = True
+
+    area = app.primaryScreen().availableGeometry()
+    probe = HudProbe()
+    fake_window = SimpleNamespace(
+        mini_hud=probe, _sync_mini_hud=lambda: None, hide=lambda: None)
+    AACWindow._minimize_to_hud(fake_window, False)
+    expected_x = max(area.left(), min(area.right() - probe.width() - 12,
+                                     area.right() - probe.width() + 1))
+    assert probe.position == (expected_x, area.top() + 12)
+    assert probe.shown and probe.raised
     hud.close()
     main.close()
     app.processEvents()
@@ -964,7 +991,10 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
         "app": {"dry_run": False, "live_cursor": True},
         "speech": {"tts_enabled": True, "input_mode": "voice",
                    "whisper_model_dir": "models/phowhisper-small-ct2",
-                   "voice_commands": {"live_on": ["bật chuột thật"]}},
+                   "voice_commands": {"live_on": ["bật chuột thật"]},
+                   "asr_corrections": {"mở ra lộ": "mở Zalo"},
+                   "voice_open_targets": {"zalo": {"label": "Zalo", "kind": "app",
+                       "app": "Zalo", "aliases": ["ra lo", "ra lộ"]}}},
         "vision": {"gesture_actions": {"INDEX_CURL": "click_left"}},
     }
     legacy = {
@@ -972,6 +1002,8 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
         "speech": {"tts_enabled": True, "input_mode": "voice",
                    "whisper_model_dir": "C:/models/custom-phowhisper",
                    "asr_corrections": {"my app": "My App"},
+                   "voice_open_targets": {"zalo": {"label": "Zalo", "kind": "app",
+                       "app": "Zalo", "aliases": ["my zalo alias"]}},
                    "voice_commands": {"live_on": ["bật chuột thật"]}},
         "vision": {"gesture_actions": {
             "OPEN_PALM": "click_left", "INDEX_CURL": "click_left"}},
@@ -989,6 +1021,9 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
     assert migrated["speech"]["whisper_model_dir"] == "C:/models/custom-phowhisper"
     assert migrated["speech"]["asr_corrections"]["my app"] == "My App"
     assert migrated["speech"]["asr_corrections"]["za lo"] == "Zalo"
+    assert migrated["speech"]["asr_corrections"]["mở ra lộ"] == "mở Zalo"
+    assert "my zalo alias" in migrated["speech"]["voice_open_targets"]["zalo"]["aliases"]
+    assert "ra lộ" in migrated["speech"]["voice_open_targets"]["zalo"]["aliases"]
 
 
 def test_discover_local_whisper_and_phowhisper_models(tmp_path):
@@ -1030,6 +1065,148 @@ def test_asr_corrections_replace_known_slips_as_phrases_and_preserve_context():
     assert apply_asr_corrections("nốt pát, cờ rôm; mết sen gơ") == "Notepad, Chrome; Messenger"
     assert apply_asr_corrections("zalome và da loza") == "zalome và da loza"
     assert apply_asr_corrections("za lo", {"za lo": "Zalo"}) == "Zalo"
+
+
+def test_phonetic_command_matching_handles_common_vietnamese_slips_safely():
+    from src.speech.voice_commands import VoiceCommandRouter, phonetic_vietnamese
+
+    assert phonetic_vietnamese("cuộn suống") == "cuon xuong"
+    router = VoiceCommandRouter()
+    expected = {
+        "cuộn suống": "scroll_down",
+        "bấm chái": "click_left",
+        "chuyển cửa xổ": "switch_window",
+        "tìm chong chang": "search_in_page",
+        "rừng gõ": "stop_dictation",
+    }
+    for phrase, action in expected.items():
+        assert router.resolve(phrase) == action
+    assert router.resolve("Hôm nay thời tiết đẹp và tôi muốn đi dạo") is None
+    assert router.resolve("gửi lời chào đến bạn bè") is None
+
+
+def test_phonetic_target_matching_opens_zalo_without_asr_corrections():
+    from src.speech.voice_commands import VoiceCommandRouter
+
+    targets = {"zalo": {"label": "Zalo", "aliases": ["zalo"]}}
+    assert VoiceCommandRouter.resolve_target("mở ra lô", targets) == "zalo"
+    assert VoiceCommandRouter.resolve_target("mở gia lô", targets) == "zalo"
+
+
+def test_whisper_decoder_preparation_pads_and_reduces_rumble_with_numpy():
+    import numpy as np
+    from src.speech.whisper_offline import OfflineWhisperSTT
+
+    recognizer = OfflineWhisperSTT.__new__(OfflineWhisperSTT)
+    recognizer.config = {"vad_noise_gate_enabled": False}
+    recognizer._speech_threshold = .012
+    recognizer._noise_floor = .003
+    recognizer.BLOCK_SIZE = 1600
+    duration = 1.0
+    t = np.arange(int(recognizer.SAMPLE_RATE * duration), dtype=np.float32) / recognizer.SAMPLE_RATE
+    audio = (.20 * np.sin(2 * np.pi * 40 * t) +
+             .15 * np.sin(2 * np.pi * 400 * t)).astype(np.float32)
+
+    prepared = recognizer._prepare_for_decoder(audio)
+    padding = int(.25 * recognizer.SAMPLE_RATE)
+    assert prepared.dtype == np.float32
+    assert prepared.size == audio.size + 2 * padding
+    assert np.all(prepared[:padding] == 0.0)
+    assert np.all(prepared[-padding:] == 0.0)
+    center = prepared[padding:-padding]
+    spectrum = np.abs(np.fft.rfft(center))
+    assert spectrum[40] < spectrum[400] * .01
+    assert spectrum[400] > 1000
+
+
+def test_phowhisper_zalo_slips_and_leading_stutters_resolve_to_configured_target():
+    from src.speech.voice_commands import apply_asr_corrections, VoiceCommandRouter
+
+    targets = {"zalo": {"label": "Zalo", "aliases": [
+        "zalo", "ra lo", "ra lộ", "ra lô", "gia lo", "gia lô",
+        "dạ lô", "da lộ", "za lô", "xa lo",
+    ]}}
+    for phrase in ("m mở ra lộ", "mở ra lộ", "mở gia lô", "mở dạ lô"):
+        corrected = apply_asr_corrections(phrase)
+        assert VoiceCommandRouter.resolve_target(corrected, targets) == "zalo"
+
+    settings = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    router = VoiceCommandRouter(settings["speech"]["voice_commands"])
+    owners = {}
+    for action, aliases in router.commands.items():
+        for alias in aliases:
+            owners.setdefault(normalize_vietnamese(alias), set()).add(action)
+    assert all(len(actions) == 1 for actions in owners.values())
+
+
+def test_system_hover_describes_icons_edit_values_and_hides_passwords():
+    from types import SimpleNamespace
+    from src.accessibility.system_hover_reader import SystemHoverReader
+
+    class Control:
+        def __init__(self, role, name="", *, help_text="", value="", password=False):
+            self.ControlTypeName = role
+            self.Name = name
+            self.HelpText = help_text
+            self.ProcessId = 1234
+            self.IsPassword = password
+            self.BoundingRectangle = SimpleNamespace(left=80, top=80, right=180, bottom=120)
+            self._value = value
+
+        def GetParentControl(self):
+            return None
+
+        def GetValuePattern(self):
+            return SimpleNamespace(Value=self._value)
+
+    class Automation:
+        def __init__(self, item):
+            self.item = item
+
+        def ControlFromPoint(self, _x, _y):
+            return self.item
+
+    reader = SystemHoverReader(own_process_id=4321)
+    for label_control, expected_label in (
+        (Control("CustomControl", "Zalo"), "Zalo"),
+        (Control("GroupControl", help_text="Biểu tượng trình duyệt"), "Biểu tượng trình duyệt"),
+    ):
+        described = reader._describe_at(Automation(label_control), 100, 100)
+        assert described is not None and expected_label in described[1]
+
+    edit = Control("EditControl", "Tìm kiếm", value="xin chào")
+    described = reader._describe_at(Automation(edit), 100, 100)
+    assert described is not None
+    assert "nội dung: xin chào" in described[1]
+
+    password = Control("EditControl", "Mật khẩu", value="secret", password=True)
+    described = reader._describe_at(Automation(password), 100, 100)
+    assert described is not None
+    assert "secret" not in described[1]
+
+
+def test_local_hover_readback_includes_search_text_but_not_passwords():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    from src.ui.qt_app_window import AACWindow
+
+    app = QApplication.instance() or QApplication([])
+    search = QLineEdit()
+    search.setPlaceholderText("Tìm kiếm")
+    search.setText("xin chào")
+    _, description = AACWindow._describe_local_control(search, QPoint(0, 0))
+    assert "nội dung: xin chào" in description
+
+    password = QLineEdit()
+    password.setEchoMode(QLineEdit.EchoMode.Password)
+    password.setText("secret")
+    _, description = AACWindow._describe_local_control(password, QPoint(0, 0))
+    assert "secret" not in description
+    search.deleteLater()
+    password.deleteLater()
+    app.processEvents()
 
 
 def test_whisper_preprocessing_removes_dc_lifts_quiet_audio_and_gates_only_when_enabled():

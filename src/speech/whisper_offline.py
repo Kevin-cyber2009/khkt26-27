@@ -261,7 +261,7 @@ class OfflineWhisperSTT:
             count = sum(part.size for part in utterance)
             if speech_started and (silence_blocks >= silence_limit or count >= max_samples):
                 if count >= min_samples and voiced_blocks >= min_voiced_blocks:
-                    audio = self._reduce_noise(np.concatenate(utterance))
+                    audio = self._prepare_for_decoder(np.concatenate(utterance))
                     try:
                         decode_args = {
                             "language": "vi",
@@ -277,6 +277,7 @@ class OfflineWhisperSTT:
                                 "speech_pad_ms": int(self.config.get("vad_speech_pad_ms", 200)),
                             },
                             "condition_on_previous_text": False,
+                            "without_timestamps": True,
                             "no_speech_threshold": float(self.config.get("decoder_no_speech_threshold", .6)),
                             "log_prob_threshold": float(self.config.get("decoder_log_prob_threshold", -1.0)),
                             "compression_ratio_threshold": float(self.config.get("decoder_compression_threshold", 2.4)),
@@ -348,6 +349,24 @@ class OfflineWhisperSTT:
                 if rms < gate:
                     chunk *= attenuation
         return np.clip(output, -1.0, 1.0)
+
+    def _prepare_for_decoder(self, audio: np.ndarray) -> np.ndarray:
+        """Condition a completed clip with a gentle high-pass and silence padding."""
+        cleaned = self._reduce_noise(audio)
+        if cleaned.size >= self.SAMPLE_RATE // 4:
+            spectrum = np.fft.rfft(cleaned)
+            frequencies = np.fft.rfftfreq(cleaned.size, d=1.0 / self.SAMPLE_RATE)
+            # Fade in from 55 to 95 Hz; this suppresses rumble without a hard cutoff.
+            taper = np.clip((frequencies - 55.0) / (95.0 - 55.0), 0.0, 1.0)
+            cleaned = np.fft.irfft(spectrum * taper, n=cleaned.size).astype(np.float32)
+
+        peak = float(np.max(np.abs(cleaned))) if cleaned.size else 0.0
+        if 0.005 <= peak < 0.85:
+            cleaned *= min(6.0, 0.85 / peak)
+        cleaned = np.clip(cleaned, -1.0, 1.0).astype(np.float32, copy=False)
+        padding = int(0.25 * self.SAMPLE_RATE)
+        silence = np.zeros(padding, dtype=np.float32)
+        return np.concatenate((silence, cleaned, silence)).astype(np.float32, copy=False)
 
     def set_suspended(self, suspended: bool, cooldown_sec: float = 0.0) -> None:
         """Discard speech while TTS is playing and during its acoustic tail."""

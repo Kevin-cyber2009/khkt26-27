@@ -51,6 +51,16 @@ DEFAULT_ASR_CORRECTIONS: dict[str, str] = {
     "gờ gồ": "Google", "gu gồ": "Google", "gụ gồ": "Google",
     "cờ rôm": "Chrome", "chờ rôm": "Chrome",
     "nốt pát": "Notepad", "nốt bát": "Notepad",
+    # PhoWhisper may split short Vietnamese product names into phonetic syllables.
+    "mở ra lộ": "mở Zalo", "mở ra lô": "mở Zalo",
+    "mở gia lô": "mở Zalo", "mở dạ lô": "mở Zalo",
+    "mở da lộ": "mở Zalo", "mở xa lộ": "mở Zalo",
+    "ra lộ": "Zalo", "ra lô": "Zalo", "gia lô": "Zalo",
+    "dạ lô": "Zalo", "da lộ": "Zalo", "za lô": "Zalo",
+    "du túp": "YouTube", "iu túp": "YouTube", "iu túp bê": "YouTube",
+    "gô gồ": "Google", "mết xen gơ": "Messenger",
+    "mở uốt": "mở Word", "mở quất": "mở Word",
+    "mở ích xeo": "mở Excel", "mở ít xeo": "mở Excel",
 }
 
 
@@ -103,6 +113,12 @@ def _strip_command_fillers(phrase: str) -> str:
                 changed = True
                 break
     return " ".join(words)
+
+
+def _strip_leading_stutter(normalized: str) -> str:
+    """Drop one-letter ASR stutters only before a known command verb."""
+    command = r"(?:mo|bat|khoi dong|vao|tim|cuon|bam|nhan|chon|tat|thu|dung|doc|xoa|chuyen|doi|huy|thoi)"
+    return re.sub(rf"^(?:[a-z]\s+)+(?={command}\b)", "", normalized)
 
 
 def repair_voice_aliases(commands: Mapping[str, Sequence[str]] | None) -> dict[str, list[str]]:
@@ -161,6 +177,24 @@ def normalize_vietnamese(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
+def phonetic_vietnamese(text: str) -> str:
+    """Normalize common Vietnamese initial-consonant ASR substitutions."""
+    normalized = normalize_vietnamese(text)
+    rewritten: list[str] = []
+    for word in normalized.split():
+        # Match longer initials first; these are pronunciation variants, not
+        # semantic substitutions (so opposing commands such as bật/tắt remain distinct).
+        for source, replacement in (("ngh", "ng"), ("gh", "g"), ("ph", "f"),
+                                    ("tr", "ch"), ("gi", "d"), ("r", "d"),
+                                    ("z", "d"), ("s", "x"), ("k", "c"),
+                                    ("q", "c")):
+            if word.startswith(source):
+                word = replacement + word[len(source):]
+                break
+        rewritten.append(word)
+    return " ".join(rewritten)
+
+
 def join_dictation(current: str, transcript: str) -> str:
     """Normalize one Vosk phrase and add a natural separator to existing text."""
     addition = " ".join(str(transcript).split())
@@ -185,6 +219,22 @@ class VoiceCommandRouter:
                                     for action, aliases in self.commands.items()
                                     for alias in aliases
                                     if len(normalize_vietnamese(alias)) >= 4]
+        phonetic_owners: dict[str, set[str]] = {}
+        for action, aliases in self.commands.items():
+            for alias in aliases:
+                key = phonetic_vietnamese(alias)
+                if key:
+                    phonetic_owners.setdefault(key, set()).add(action)
+        self._phonetic_lookup = {
+            key: next(iter(actions)) for key, actions in phonetic_owners.items()
+            if len(actions) == 1
+        }
+        self._phonetic_aliases = [
+            (phonetic_vietnamese(alias), action)
+            for action, aliases in self.commands.items()
+            for alias in aliases
+            if len(normalize_vietnamese(alias)) >= 4
+        ]
 
     def resolve(self, transcript: str) -> str | None:
         """Resolve exact commands first, then conservative near-matches for ASR errors.
@@ -193,29 +243,43 @@ class VoiceCommandRouter:
         aliases, and requires a clear margin over the second-best command. Free dictation
         therefore cannot accidentally turn into an arbitrary system action.
         """
-        phrase = normalize_vietnamese(transcript)
-        if not phrase:
+        raw_phrase = normalize_vietnamese(transcript)
+        if not raw_phrase:
             return None
-        exact = self._lookup.get(phrase)
-        if exact:
-            return exact
-        cleaned = _strip_command_fillers(phrase)
-        if cleaned and cleaned != phrase:
-            exact = self._lookup.get(cleaned)
-            if exact:
-                return exact
-            phrase = cleaned
+        stutter_stripped = _strip_leading_stutter(raw_phrase)
+        candidates = (raw_phrase, stutter_stripped,
+                      _strip_command_fillers(raw_phrase),
+                      _strip_command_fillers(stutter_stripped))
+        phrase = stutter_stripped
+        for candidate in candidates:
+            if candidate:
+                exact = self._lookup.get(candidate)
+                if exact:
+                    return exact
+        phrase = _strip_command_fillers(stutter_stripped)
         if len(phrase) < 4:
             return None
-        ranked = sorted(
-            ((SequenceMatcher(None, phrase, alias).ratio(), action)
-             for alias, action in self._normalized_aliases),
-            reverse=True,
-        )
-        if not ranked or ranked[0][0] < 0.88:
+        phonetic_phrase = phonetic_vietnamese(phrase)
+        exact = self._phonetic_lookup.get(phonetic_phrase)
+        if exact:
+            return exact
+
+        # Retain each action's strongest alias score so duplicate aliases do not
+        # distort the best-versus-second-best margin.
+        scores: dict[str, float] = {}
+        for (raw_alias, action), (phonetic_alias, _phonetic_action) in zip(
+                self._normalized_aliases, self._phonetic_aliases):
+            score = max(
+                SequenceMatcher(None, phrase, raw_alias).ratio(),
+                SequenceMatcher(None, phonetic_phrase, phonetic_alias).ratio(),
+            )
+            scores[action] = max(scores.get(action, 0.0), score)
+        ranked = sorted(((score, action) for action, score in scores.items()), reverse=True)
+        threshold = 0.84 if len(phrase) >= 7 else 0.86
+        if not ranked or ranked[0][0] < threshold:
             return None
         best_score, best_action = ranked[0]
-        second_score = next((score for score, action in ranked[1:] if action != best_action), 0.0)
+        second_score = ranked[1][0] if len(ranked) > 1 else 0.0
         return best_action if best_score - second_score >= 0.06 else None
 
     @staticmethod
@@ -232,31 +296,54 @@ class VoiceCommandRouter:
     @staticmethod
     def resolve_target(transcript: str, targets: Mapping[str, Mapping[str, object]]) -> str | None:
         """Match only configured open targets, optionally preceded by a natural open verb."""
-        normalized = normalize_vietnamese(transcript)
+        normalized = _strip_leading_stutter(normalize_vietnamese(transcript))
         # ASR often retains polite lead-ins such as "bạn hãy" before a clear command.
         normalized = re.sub(r"^(?:(?:ban hay|toi muon|giup toi|ban|toi|hay)\s+)+", "", normalized)
-        normalized = re.sub(r"^(?:mo|bat|khoi dong)(?:\s+(?:cho toi|giup toi))?\s+", "", normalized)
+        normalized = re.sub(r"^(?:mo|bat|khoi dong|vao)(?:\s+(?:cho toi|giup toi))?\s+", "", normalized)
         normalized = re.sub(r"\s+(?:di|nhe|voi|giup toi)$", "", normalized)
+        target_aliases: dict[str, set[str]] = {}
         for target_id, target in targets.items():
             aliases = [str(target_id), str(target.get("label", ""))]
             aliases.extend(str(alias) for alias in target.get("aliases", [])
                            if isinstance(alias, str))
-            if normalized in {normalize_vietnamese(alias) for alias in aliases if alias.strip()}:
-                return str(target_id)
-        # Only tolerate a small transcription slip against a known target name.
+            for alias in aliases:
+                if alias.strip():
+                    target_aliases.setdefault(normalize_vietnamese(alias), set()).add(str(target_id))
+        owners = target_aliases.get(normalized, set())
+        if len(owners) == 1:
+            return next(iter(owners))
+
+        phonetic_phrase = phonetic_vietnamese(normalized)
+        phonetic_targets: dict[str, set[str]] = {}
+        spaceless_targets: dict[str, set[str]] = {}
+        for alias, target_ids in target_aliases.items():
+            phonetic_alias = phonetic_vietnamese(alias)
+            phonetic_targets.setdefault(phonetic_alias, set()).update(target_ids)
+            compact_alias = phonetic_alias.replace(" ", "")
+            if len(compact_alias) >= 4:
+                spaceless_targets.setdefault(compact_alias, set()).update(target_ids)
+        owners = phonetic_targets.get(phonetic_phrase, set())
+        if len(owners) == 1:
+            return next(iter(owners))
+        owners = spaceless_targets.get(phonetic_phrase.replace(" ", ""), set())
+        if len(owners) == 1:
+            return next(iter(owners))
+
+        # Only tolerate a small transcription slip against configured target names.
         # Never use this to launch an unconfigured application or URL.
-        candidates = [
-            (SequenceMatcher(None, normalized, normalize_vietnamese(alias)).ratio(), str(target_id))
-            for target_id, target in targets.items()
-            for alias in [str(target_id), str(target.get("label", "")), *[
-                str(item) for item in target.get("aliases", []) if isinstance(item, str)
-            ]]
-            if len(normalize_vietnamese(alias)) >= 5
-        ]
-        candidates.sort(reverse=True)
-        if candidates and candidates[0][0] >= 0.90:
-            second = next((score for score, target_id in candidates[1:]
-                           if target_id != candidates[0][1]), 0.0)
+        scores: dict[str, float] = {}
+        for alias, target_ids in target_aliases.items():
+            if len(alias) < 5:
+                continue
+            score = max(SequenceMatcher(None, normalized, alias).ratio(),
+                        SequenceMatcher(None, phonetic_phrase,
+                                        phonetic_vietnamese(alias)).ratio())
+            for target_id in target_ids:
+                scores[target_id] = max(scores.get(target_id, 0.0), score)
+        candidates = sorted(((score, target_id) for target_id, score in scores.items()),
+                            reverse=True)
+        if candidates and candidates[0][0] >= 0.85:
+            second = candidates[1][0] if len(candidates) > 1 else 0.0
             if candidates[0][0] - second >= 0.05:
                 return candidates[0][1]
         return None
