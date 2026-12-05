@@ -192,7 +192,7 @@ class OfflineWhisperSTT:
 
     def _run(self) -> None:
         utterance: list[np.ndarray] = []
-        preroll: deque[np.ndarray] = deque(maxlen=3)
+        preroll: deque[np.ndarray] = deque(maxlen=5)
         onset: list[np.ndarray] = []
         silence_blocks = 0
         speech_started = False
@@ -326,19 +326,27 @@ class OfflineWhisperSTT:
                 silence_blocks = 0; voiced_blocks = 0
 
     def _reduce_noise(self, audio: np.ndarray) -> np.ndarray:
-        """Apply a gentle local noise gate to quiet 100 ms blocks, preserving speech blocks."""
-        floor = max(0.0, float(self.config.get("vad_noise_gate_rms", .004)))
-        gate = min(self._speech_threshold * .8,
-                   max(floor, self._noise_floor * float(self.config.get("vad_noise_gate_multiplier", 1.6))))
-        attenuation = max(0.0, min(1.0, float(self.config.get("vad_noise_attenuation", .25))))
+        """Remove DC and safely lift quiet speech without chopping consonants."""
         output = audio.astype(np.float32, copy=True)
-        block = self.BLOCK_SIZE
-        for start in range(0, output.size, block):
-            end = min(output.size, start + block)
-            chunk = output[start:end]
-            rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
-            if rms < gate:
-                chunk *= attenuation
+        if output.size == 0:
+            return output
+        output -= float(np.mean(output))
+        peak = float(np.max(np.abs(output)))
+        if peak >= .005 and peak < .85:
+            output *= min(6.0, .85 / peak)
+        if bool(self.config.get("vad_noise_gate_enabled", False)):
+            floor = max(0.0, float(self.config.get("vad_noise_gate_rms", .004)))
+            gate = min(self._speech_threshold * .8,
+                       max(floor, self._noise_floor * float(
+                           self.config.get("vad_noise_gate_multiplier", 1.6))))
+            attenuation = max(0.0, min(1.0, float(
+                self.config.get("vad_noise_attenuation", .25))))
+            block = self.BLOCK_SIZE
+            for start in range(0, output.size, block):
+                chunk = output[start:start + block]
+                rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
+                if rms < gate:
+                    chunk *= attenuation
         return np.clip(output, -1.0, 1.0)
 
     def set_suspended(self, suspended: bool, cooldown_sec: float = 0.0) -> None:

@@ -25,6 +25,8 @@ DEFAULT_VOICE_COMMANDS: dict[str, list[str]] = {
     "live_off": ["tắt chuột thật", "tắt điều khiển thật", "ngừng điều khiển thật"],
     "dwell_on": ["bật giữ nhìn", "bật tự click"],
     "dwell_off": ["tắt giữ nhìn", "tắt tự click", "khóa tự click"],
+    "hud_minimize": ["thu gọn", "thu nhỏ cửa sổ", "bật thanh nổi"],
+    "hud_expand": ["mở rộng", "hiện cửa sổ", "mở cửa sổ chính"],
     "start_dictation": ["bật chế độ nhập chữ", "bắt đầu nhập chữ", "bật nhập chữ",
                          "bắt đầu đọc chính tả", "đọc chính tả", "gõ chữ bằng giọng nói"],
     "stop_dictation": ["dừng gõ", "dừng nhập chữ", "chuyển sang lệnh", "chế độ lệnh thoại", "lệnh thoại"],
@@ -40,6 +42,67 @@ DEFAULT_VOICE_COMMANDS: dict[str, list[str]] = {
     "cancel_shutdown": ["hủy tắt máy", "huỷ tắt máy", "không tắt máy"],
     "cancel": ["hủy", "huỷ", "hủy lệnh", "thôi", "dừng lại"],
 }
+
+DEFAULT_ASR_CORRECTIONS: dict[str, str] = {
+    "da lo": "Zalo", "za lo": "Zalo",
+    "du tu be": "YouTube", "du túp bê": "YouTube", "diu túp": "YouTube",
+    "phây búc": "Facebook", "phây book": "Facebook",
+    "mết sen gơ": "Messenger", "mét sen gơ": "Messenger",
+    "gờ gồ": "Google", "gu gồ": "Google", "gụ gồ": "Google",
+    "cờ rôm": "Chrome", "chờ rôm": "Chrome",
+    "nốt pát": "Notepad", "nốt bát": "Notepad",
+}
+
+
+def apply_asr_corrections(text: str, corrections: Mapping[str, str] | None = None) -> str:
+    """Replace configured Vietnamese ASR slips as whole phrases, preserving context."""
+    result = str(text)
+    mapping = DEFAULT_ASR_CORRECTIONS if corrections is None else corrections
+    if not isinstance(mapping, Mapping):
+        return result
+    # Long phrases first so a short alias cannot consume part of a longer one.
+    for source, replacement in sorted(mapping.items(), key=lambda item: len(str(item[0])), reverse=True):
+        source, replacement = str(source).strip(), str(replacement)
+        if not source or not replacement:
+            continue
+        phrase_pattern = r"\s+".join(re.escape(part) for part in source.split())
+        pattern = re.compile(rf"(?<!\w){phrase_pattern}(?!\w)", re.IGNORECASE)
+
+        def replace(match: re.Match[str], canonical: str = replacement) -> str:
+            observed = match.group(0)
+            if observed.isupper():
+                return canonical.upper()
+            if observed.istitle():
+                return canonical
+            return canonical
+
+        result = pattern.sub(replace, result)
+    return result
+
+
+def _strip_command_fillers(phrase: str) -> str:
+    """Remove a small, explicit set of polite words only from command edges."""
+    words = phrase.split()
+    leading = (("hay",), ("giup", "toi"), ("giup", "minh"), ("lam", "on"))
+    trailing = (("nhe",), ("nha",), ("voi",), ("di",),
+                ("giup", "toi"), ("giup", "minh"))
+    changed = True
+    while words and changed:
+        changed = False
+        for filler in leading:
+            if tuple(words[:len(filler)]) == filler:
+                words = words[len(filler):]
+                changed = True
+                break
+    changed = True
+    while words and changed:
+        changed = False
+        for filler in trailing:
+            if tuple(words[-len(filler):]) == filler:
+                words = words[:-len(filler)]
+                changed = True
+                break
+    return " ".join(words)
 
 
 def repair_voice_aliases(commands: Mapping[str, Sequence[str]] | None) -> dict[str, list[str]]:
@@ -136,6 +199,12 @@ class VoiceCommandRouter:
         exact = self._lookup.get(phrase)
         if exact:
             return exact
+        cleaned = _strip_command_fillers(phrase)
+        if cleaned and cleaned != phrase:
+            exact = self._lookup.get(cleaned)
+            if exact:
+                return exact
+            phrase = cleaned
         if len(phrase) < 4:
             return None
         ranked = sorted(

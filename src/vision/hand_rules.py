@@ -35,16 +35,21 @@ class HandGestureRecognizer:
         states = states if states is not None else self.analyze_fingers(p)
         thumb=states["thumb"];ext=[states[k] for k in ("index","middle","ring","pinky")]
         fingers=[thumb]+ext
-        # Pinch has thumb/index tips together while the remaining three fingers stay extended.
-        if _dist(p[4],p[8]) < .30*palm and all(states[k] for k in ("middle","ring","pinky")):
-            return "PINCH"
-        if states["index"] and states["middle"] and states["ring"] and not states["pinky"] and not thumb:
-            return "THREE_FINGERS"
         # Single-finger curls are distinct commands; the remaining long fingers stay extended.
         if not states["index"] and states["middle"] and states["ring"] and states["pinky"]:
             return "INDEX_CURL"
         if states["index"] and not states["middle"] and states["ring"] and states["pinky"]:
             return "MIDDLE_CURL"
+        # Scrolling postures tolerate a relaxed or partially extended thumb.
+        if ext == [True, False, False, False]:
+            return "POINT_INDEX"
+        if ext == [True, True, False, False]:
+            return "VICTORY"
+        if states["index"] and states["middle"] and states["ring"] and not states["pinky"] and not thumb:
+            return "THREE_FINGERS"
+        # Pinch has thumb/index tips together while the remaining three fingers stay extended.
+        if _dist(p[4],p[8]) < .30*palm and all(states[k] for k in ("middle","ring","pinky")):
+            return "PINCH"
         if not thumb and all(ext):
             return "THUMB_CURL"
         # Closed hand is the common case where all fingertip-to-wrist distances
@@ -55,8 +60,6 @@ class HandGestureRecognizer:
         # A raised thumb with all long fingers folded is read before generic fist.
         if p[4][1] < p[3][1] and not any(ext): return "THUMB_UP"
         if not any(fingers): return "FIST"
-        if fingers==[False,True,False,False,False]: return "POINT_INDEX"
-        if fingers==[False,True,True,False,False]: return "VICTORY"
         return "OTHER"
 
     def update(self, points: Sequence[Sequence[float]] | None, now: float | None=None) -> str | None:

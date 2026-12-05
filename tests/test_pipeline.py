@@ -971,6 +971,7 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
         "app": {"dry_run": False, "live_cursor": True},
         "speech": {"tts_enabled": True, "input_mode": "voice",
                    "whisper_model_dir": "C:/models/custom-phowhisper",
+                   "asr_corrections": {"my app": "My App"},
                    "voice_commands": {"live_on": ["bật chuột thật"]}},
         "vision": {"gesture_actions": {
             "OPEN_PALM": "click_left", "INDEX_CURL": "click_left"}},
@@ -986,6 +987,8 @@ def test_load_config_migrates_open_palm_click_from_user_settings(tmp_path, monke
     assert migrated["vision"]["gesture_actions"] == {"INDEX_CURL": "click_left"}
     assert migrated["system_control"]["gesture_modes"]["aac"] == {"INDEX_CURL": "click_left"}
     assert migrated["speech"]["whisper_model_dir"] == "C:/models/custom-phowhisper"
+    assert migrated["speech"]["asr_corrections"]["my app"] == "My App"
+    assert migrated["speech"]["asr_corrections"]["za lo"] == "Zalo"
 
 
 def test_discover_local_whisper_and_phowhisper_models(tmp_path):
@@ -1016,3 +1019,71 @@ def test_discover_local_whisper_and_phowhisper_models(tmp_path):
     with_custom = discover_whisper_models(root, "external/custom-model")
     assert with_custom[-1] == ("Whisper · custom-model", "external/custom-model")
     assert discover_whisper_models(root, "external/custom-model") == with_custom
+
+
+def test_asr_corrections_replace_known_slips_as_phrases_and_preserve_context():
+    from src.speech.voice_commands import apply_asr_corrections
+
+    assert apply_asr_corrections("Mở da lo, xin chào!") == "Mở Zalo, xin chào!"
+    assert apply_asr_corrections("DU TÚP BÊ!") == "YOUTUBE!"
+    assert apply_asr_corrections("mở phây búc và gờ gồ.") == "mở Facebook và Google."
+    assert apply_asr_corrections("nốt pát, cờ rôm; mết sen gơ") == "Notepad, Chrome; Messenger"
+    assert apply_asr_corrections("zalome và da loza") == "zalome và da loza"
+    assert apply_asr_corrections("za lo", {"za lo": "Zalo"}) == "Zalo"
+
+
+def test_whisper_preprocessing_removes_dc_lifts_quiet_audio_and_gates_only_when_enabled():
+    import numpy as np
+    from src.speech.whisper_offline import OfflineWhisperSTT
+
+    recognizer = OfflineWhisperSTT.__new__(OfflineWhisperSTT)
+    recognizer.config = {"vad_noise_gate_enabled": False}
+    recognizer._speech_threshold = .012
+    recognizer._noise_floor = .01
+    recognizer.BLOCK_SIZE = 4
+    quiet_and_loud = np.array([.102, .098, .102, .098, .13, .07, .13, .07], dtype=np.float32)
+    processed = recognizer._reduce_noise(quiet_and_loud)
+    assert abs(float(processed.mean())) < 1e-6
+    assert float(np.max(np.abs(processed))) == pytest.approx(.18, abs=1e-5)
+    assert np.all(np.abs(processed[:4]) > 0.)  # Quiet consonant-like samples are not chopped.
+
+    ordinary = np.array([-.2, .2, -.2, .2], dtype=np.float32)
+    normalized = recognizer._reduce_noise(ordinary)
+    assert float(np.max(np.abs(normalized))) == pytest.approx(.85, abs=1e-5)
+    near_silence = recognizer._reduce_noise(np.array([.021, .019, .021, .019], dtype=np.float32))
+    assert float(np.max(np.abs(near_silence))) == pytest.approx(.001, abs=1e-6)
+
+    recognizer.config["vad_noise_gate_enabled"] = True
+    gated = recognizer._reduce_noise(np.array([.001, -.001, .001, -.001], dtype=np.float32))
+    assert np.all(np.abs(gated) < np.abs(np.array([.001, -.001, .001, -.001])))
+
+
+def test_hand_scroll_postures_ignore_relaxed_thumb_and_index_curl_precedes_pinch():
+    recognizer = HandGestureRecognizer()
+    points = _hand("OPEN_PALM")
+    # The fingertips are close enough to look pinched, but the curled index is decisive.
+    points[4] = list(points[8])
+    index_curl = {"thumb": True, "index": False, "middle": True, "ring": True, "pinky": True}
+    assert recognizer.classify(points, index_curl) == "INDEX_CURL"
+
+    relaxed_thumb = {"thumb": True, "index": True, "middle": False, "ring": False, "pinky": False}
+    assert recognizer.classify(points, relaxed_thumb) == "POINT_INDEX"
+    relaxed_thumb_v = {"thumb": True, "index": True, "middle": True, "ring": False, "pinky": False}
+    assert recognizer.classify(points, relaxed_thumb_v) == "VICTORY"
+
+
+def test_hud_voice_commands_and_polite_wrapped_scroll_are_unambiguous():
+    from src.speech.voice_commands import DEFAULT_VOICE_COMMANDS
+
+    cfg = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    router = VoiceCommandRouter(cfg["speech"]["voice_commands"])
+    assert router.resolve("thu gọn") == "hud_minimize"
+    assert router.resolve("mở rộng") == "hud_expand"
+    assert router.resolve("cuộn xuống giúp tôi") == "scroll_down"
+
+    owners = {}
+    for action, aliases in router.commands.items():
+        for alias in aliases:
+            owners.setdefault(normalize_vietnamese(alias), set()).add(action)
+    assert all(len(actions) == 1 for actions in owners.values())
+    assert DEFAULT_VOICE_COMMANDS["hud_minimize"] == ["thu gọn", "thu nhỏ cửa sổ", "bật thanh nổi"]

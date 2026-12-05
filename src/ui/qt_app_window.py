@@ -32,7 +32,9 @@ from src.speech.stt_offline import OfflineSTT
 from src.speech.tts_offline import OfflineTTS
 from src.speech.tts_worker import SpeechWorker
 from src.speech.guidance import AnnouncementGate
-from src.speech.voice_commands import VoiceCommandRouter, mode_when_microphone_enabled
+from src.speech.voice_commands import (
+    VoiceCommandRouter, apply_asr_corrections, mode_when_microphone_enabled,
+)
 from src.speech.whisper_offline import discover_whisper_models
 from src.telemetry.benchmark import BenchmarkLogger
 from src.telemetry.evaluation import EvaluationLogger, GestureActionRouter
@@ -257,11 +259,8 @@ class AACWindow(QMainWindow):
         self.mini_hud.emergency_requested.connect(self.emergency)
         self.mini_hud.input_mode_selected.connect(self._select_input_mode)
         self.mini_hud.dwell_toggled.connect(self.gaze_dwell_toggle.setChecked)
-        self.gaze_cursor.set_filter_mode(
-            self.cursor_filter_mode,
-            min_cutoff=float(self._vision_cfg.get("one_euro_min_cutoff", 1.0)),
-            beta=float(self._vision_cfg.get("one_euro_beta", .04)),
-        )
+        # _make_ui restored the smoothing slider through GazeCursor.configure();
+        # do not reset that user-selected cutoff to the config's base cutoff here.
         self.system_hover_reader.set_enabled(
             self.blind_toggle.isChecked() and
             bool(self._accessibility_cfg.get("system_hover_readout_enabled", True)))
@@ -974,13 +973,17 @@ class AACWindow(QMainWindow):
             self.gaze_dwell_toggle.isChecked(),
         )
 
-    def _minimize_to_hud(self) -> None:
+    def _minimize_to_hud(self, corner: str = "top_right") -> None:
         """Hide the main window and show its non-activating floating controller."""
         screen = QApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
-            x = area.left() + (area.width() - self.mini_hud.width()) // 2
-            y = area.top() + 12
+            if corner == "top_right":
+                x = area.right() - self.mini_hud.width() - 12
+                y = area.top() + 12
+            else:
+                x = area.left() + 12
+                y = area.top() + 12
             x = max(area.left(), min(x, area.right() - self.mini_hud.width() + 1))
             y = max(area.top(), min(y, area.bottom() - self.mini_hud.height() + 1))
             self.mini_hud.move(x, y)
@@ -1346,6 +1349,7 @@ class AACWindow(QMainWindow):
         text = str(text).strip()
         if not text or self.controller.stopped:
             return
+        text = apply_asr_corrections(text, self._speech_cfg.get("asr_corrections"))
         if self._voice_test_mode:
             message = f"Nghe thử · nhận được: {text}"
             self._event(message)
@@ -1385,6 +1389,14 @@ class AACWindow(QMainWindow):
             self._voice_feedback("Đã bật giữ yên để click" if enabled else
                                  "Đã tắt giữ yên để click. Bạn có thể nghỉ con trỏ để đọc")
             return
+        if action in {"hud_minimize", "hud_expand"}:
+            if action == "hud_minimize":
+                self._minimize_to_hud()
+                self._voice_feedback("Đã thu gọn cửa sổ chính. Thanh điều khiển nổi vẫn hiển thị")
+            else:
+                self._expand_from_hud()
+                self._voice_feedback("Đã mở rộng cửa sổ chính")
+            return
         if action == "cancel" and self.mic_toggle.isChecked():
             self._cancel_voice_request()
             return
@@ -1419,6 +1431,11 @@ class AACWindow(QMainWindow):
         if action == "cancel_shutdown":
             self._cancel_shutdown()
             return
+        if mode == "dictation":
+            if self._handle_dictation_control(action, text):
+                return
+            self._append_dictation(text)
+            return
         if action == "message_focus":
             keys = self._speech_cfg.get("voice_shortcuts", {}).get("message_focus", ["tab"])
             if self.controller.live:
@@ -1427,11 +1444,6 @@ class AACWindow(QMainWindow):
             return
         if action == "contact_search":
             self._enter_search(shortcut_name="contact_search")
-            return
-        if mode == "dictation":
-            if self._handle_dictation_control(action, text):
-                return
-            self._append_dictation(text)
             return
         if not channel_accepts("voice", "voice", paused=self.controller.paused,
                                stopped=self.controller.stopped):
@@ -1616,6 +1628,7 @@ class AACWindow(QMainWindow):
 
     def _enter_search(self, query: str = "", shortcut_name: str = "search_focus") -> None:
         """Focus a browser field and wait briefly before sending an optional query."""
+        previous_mode = self.input_mode.currentData()
         defaults = ["ctrl", "f"] if shortcut_name == "search_in_page" else ["ctrl", "l"]
         keys = self._speech_cfg.get("voice_shortcuts", {}).get(shortcut_name, defaults)
         if self.controller.live:
@@ -1634,6 +1647,12 @@ class AACWindow(QMainWindow):
             if self.controller.live:
                 self._time_action(self.controller.press_key, "enter")
             self._search_active = False
+            if previous_mode == "voice":
+                index = self.input_mode.findData("voice")
+                if index >= 0 and self.input_mode.currentIndex() != index:
+                    self._suppress_mode_feedback = True
+                    self.input_mode.setCurrentIndex(index)
+                    self._suppress_mode_feedback = False
             self._voice_feedback("\u0110\u00e3 g\u1eedi t\u00ecm ki\u1ebfm")
 
         QTimer.singleShot(150, send_query)
@@ -1647,6 +1666,9 @@ class AACWindow(QMainWindow):
         # Always announce open results, independently of the blind-guidance toggle.
         # _voice_feedback updates the visible status and queues speech on the TTS worker.
         self._voice_feedback(message)
+        if success and self.controller.live and self.isVisible():
+            self._minimize_to_hud("top_right")
+            QTimer.singleShot(350, self.mini_hud.raise_)
 
     def _request_shutdown(self) -> None:
         """Require a second explicit voice command before scheduling Windows shutdown."""
@@ -1977,7 +1999,7 @@ class AACWindow(QMainWindow):
             self.filtered_cursor = tuple(old + speed * (new - old) for old, new in zip(self.filtered_cursor, target))
             if (self._calibration_started is None and
                     math.dist(self.filtered_cursor, self.controller.virtual_cursor) >= float(self._system_cfg.get("hand_cursor_deadzone", .008))):
-                if gesture not in {"INDEX_CURL", "MIDDLE_CURL", "THUMB_CURL"}:
+                if self.recognizer.raw_gesture not in {"INDEX_CURL", "MIDDLE_CURL", "THUMB_CURL"}:
                     self._move_pointer_precisely(*self.filtered_cursor, now)
             cursor_state = "Đang hiệu chỉnh tay · con trỏ tạm giữ" if self._calibration_started is not None else f"{'Windows thật' if self.controller.live else 'Con trỏ thử nghiệm'} · {self.controller.virtual_cursor[0]:.2f}, {self.controller.virtual_cursor[1]:.2f}{self._precision_suffix()}"
             self.cursor_label.setText(cursor_state)

@@ -29,11 +29,28 @@ vision:
 speech:
   stt_enabled: false
   stt_engine: whisper
-  input_mode: dictation
+  input_mode: voice
   input_device: 1
   listen_test_mode: false
   vosk_model_dir: models/vosk-vi
   whisper_model_dir: models/phowhisper-small-ct2
+  asr_corrections:
+    da lo: Zalo
+    za lo: Zalo
+    du tu be: YouTube
+    du túp bê: YouTube
+    diu túp: YouTube
+    phây búc: Facebook
+    phây book: Facebook
+    mết sen gơ: Messenger
+    mét sen gơ: Messenger
+    gờ gồ: Google
+    gu gồ: Google
+    gụ gồ: Google
+    cờ rôm: Chrome
+    chờ rôm: Chrome
+    nốt pát: Notepad
+    nốt bát: Notepad
   whisper:
     device: cpu
     compute_type: int8
@@ -41,11 +58,8 @@ speech:
     beam_size: 5
     best_of: 5
     temperature: 0.0
-    initial_prompt: 'Tiếng Việt. Các câu thường dùng: xin chào, tôi cần hỗ trợ, cảm
-      ơn bạn. Lệnh: mở Google, mở YouTube, mở Notepad, tiếp, lùi, chọn, đọc lại, tìm
-      kiếm, xóa chữ, dấu cách, đọc chính tả.'
-    hotwords: xin chào, tôi cần hỗ trợ, cảm ơn bạn, Google, YouTube, Notepad, mở thanh
-      tìm kiếm, nhập chữ bằng giọng nói
+    initial_prompt: ""
+    hotwords: ""
     decoder_vad_filter: false
     decoder_no_speech_threshold: 0.6
     decoder_log_prob_threshold: -1.0
@@ -65,6 +79,7 @@ speech:
     vad_noise_gate_rms: 0.004
     vad_noise_gate_multiplier: 1.6
     vad_noise_attenuation: 0.25
+    vad_noise_gate_enabled: false
     vad_status_interval_sec: 5.0
     max_no_speech_prob: 0.45
     min_avg_logprob: -0.85
@@ -124,6 +139,14 @@ speech:
     - tắt giữ nhìn
     - tắt tự click
     - khóa tự click
+    hud_minimize:
+    - thu gọn
+    - thu nhỏ cửa sổ
+    - bật thanh nổi
+    hud_expand:
+    - mở rộng
+    - hiện cửa sổ
+    - mở cửa sổ chính
     click_left:
     - click trái
     - nhấn trái

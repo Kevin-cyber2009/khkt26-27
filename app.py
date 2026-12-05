@@ -25,7 +25,9 @@ def load_config()->dict:
             with open(default_path,encoding="utf-8") as f:defaults=yaml.safe_load(f) or {}
         # Repair stale per-user settings copied by older portable releases.
         # Keep valid custom settings and restore newly added local voice options.
-        from src.speech.voice_commands import repair_voice_aliases, repair_voice_targets
+        from src.speech.voice_commands import (
+            DEFAULT_ASR_CORRECTIONS, repair_voice_aliases, repair_voice_targets,
+        )
         speech=config.setdefault("speech",{})
         default_speech=defaults.get("speech",{})
         changed=False
@@ -42,9 +44,17 @@ def load_config()->dict:
             changed=True
         for key in ("voice_mode","voice_shortcuts","voice_open_targets",
                     "tts_echo_tail_sec","confirmation_max_chars","stt_engine",
-                    "whisper_model_dir","whisper"):
+                    "whisper_model_dir","whisper","asr_corrections"):
             if key not in speech and key in default_speech:
                 speech[key]=default_speech[key]
+                changed=True
+        default_corrections=default_speech.get("asr_corrections",DEFAULT_ASR_CORRECTIONS)
+        user_corrections=speech.get("asr_corrections",{})
+        if isinstance(default_corrections,dict) and isinstance(user_corrections,dict):
+            merged_corrections=dict(default_corrections)
+            merged_corrections.update(user_corrections)
+            if merged_corrections != user_corrections:
+                speech["asr_corrections"]=merged_corrections
                 changed=True
         # Keep an explicit per-user model choice; the bundled default is only
         # copied above when the user has not selected a model yet.
