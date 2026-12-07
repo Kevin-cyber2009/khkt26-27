@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction, QCursor, QImage, QKeySequence, QPixmap, QShor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSlider, QSplitter, QStatusBar, QTabBar, QTextEdit,
+    QScrollArea, QSlider, QSplitter, QStatusBar, QTabBar, QTabWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
@@ -44,7 +44,9 @@ from src.vision.face_rules import (
     MouthActionMapper, MouthTrigger, head_event_action,
 )
 from src.vision.filters import EMAFilter, OneEuroFilter
+from src.vision.cursor_mapping import map_active_roi
 from src.vision.hand_rules import HandGestureRecognizer
+from src.vision.tracking_grace import TrackingGrace
 from src.vision.vision_worker import VisionWorker
 from src.ui.dwell_overlay import DwellRingOverlay
 from src.ui.mini_hud import MiniHudWindow
@@ -70,6 +72,10 @@ class AACWindow(QMainWindow):
         self._closed = False
         self._last_seen: float | None = None
         self._last_face_seen: float | None = None
+        timeout = float(self._system_cfg.get("tracking_timeout_sec", 1.5))
+        grace = float(self._system_cfg.get("tracking_grace_sec", .16))
+        self._hand_tracking_grace = TrackingGrace(grace, timeout)
+        self._face_tracking_grace = TrackingGrace(grace, timeout)
         self._hand_tracking_lost_active = False
         self._face_tracking_lost_active = False
         self._face_calibration_pending = False
@@ -117,6 +123,7 @@ class AACWindow(QMainWindow):
             float(self._system_cfg.get("precision_exit_delay_sec", .25)),
             float(self._system_cfg.get("precision_attraction_max_step_px", 9)),
             bool(self._system_cfg.get("precision_slowdown_enabled", True)),
+            float(self._system_cfg.get("precision_max_slow_step_px", 55)),
         )
         self._precision_forced = bool(self._system_cfg.get("precision_mode_enabled", False))
         self._precision_targets_cache: list[tuple[float, float]] = []
@@ -144,6 +151,8 @@ class AACWindow(QMainWindow):
             self._on_system_focus_announcement)
         self.system_hover_reader.signals.candidate_changed.connect(self._system_hover_candidate_changed)
         self.system_hover_reader.signals.status.connect(self._system_hover_status)
+        self.system_hover_reader.signals.current_announcement.connect(
+            self._on_current_pointer_announcement)
 
         self._vision_status = "Đang khởi tạo webcam"
         self._last_vision_timestamp: float | None = None
@@ -213,7 +222,8 @@ class AACWindow(QMainWindow):
             float(self._gaze_cfg.get("gaze_weight", .02)),
             filter_mode=self.cursor_filter_mode,
             one_euro_min_cutoff=float(self._vision_cfg.get("one_euro_min_cutoff", 1.0)),
-            one_euro_beta=float(self._vision_cfg.get("one_euro_beta", .04)),
+            one_euro_beta=float(self._vision_cfg.get("one_euro_beta", .08)),
+            one_euro_d_cutoff=float(self._vision_cfg.get("one_euro_d_cutoff", 1.0)),
         )
         self.head_gestures = HeadGestureRecognizer(
             float(self._gaze_cfg.get("head_tilt_threshold", .24)),
@@ -261,6 +271,7 @@ class AACWindow(QMainWindow):
         self.mini_hud.emergency_requested.connect(self.emergency)
         self.mini_hud.input_mode_selected.connect(self._select_input_mode)
         self.mini_hud.dwell_toggled.connect(self.gaze_dwell_toggle.setChecked)
+        self.mini_hud.blind_toggled.connect(self.blind_toggle.setChecked)
         # _make_ui restored the smoothing slider through GazeCursor.configure();
         # do not reset that user-selected cutoff to the config's base cutoff here.
         self.system_hover_reader.set_enabled(
@@ -501,17 +512,11 @@ class AACWindow(QMainWindow):
         mode_layout.setContentsMargins(0, 0, 0, 0); mode_layout.setSpacing(6)
         mode_layout.addWidget(QLabel("Điều khiển")); mode_layout.addWidget(self.input_mode, 1)
         footer.addWidget(mode_box, 0, 0)
-        calibration = QPushButton("Hiệu chỉnh tay · 5 giây")
-        calibration.clicked.connect(self.start_calibration)
-        footer.addWidget(calibration, 0, 1)
-        gaze_calibration = QPushButton("Căn chỉnh hướng đầu")
-        gaze_calibration.clicked.connect(self._request_gaze_calibration)
-        footer.addWidget(gaze_calibration, 0, 2)
         live = QPushButton("BẬT CHUỘT WINDOWS THẬT")
         live.setProperty("role", "primary")
         live.clicked.connect(self._toggle_live)
         footer.addWidget(live, 0, 3)
-        for column in range(4): footer.setColumnStretch(column, 1)
+        for column in (0, 3): footer.setColumnStretch(column, 1)
         self.live_button = live
         root.addLayout(footer)
 
@@ -528,6 +533,25 @@ class AACWindow(QMainWindow):
         self.setStatusBar(QStatusBar())
 
     def _make_system_page(self) -> QWidget:
+        """Keep everyday use and tuning in two compact top tabs."""
+        tabs = QTabWidget()
+        control = QWidget()
+        layout = QVBoxLayout(control)
+        layout.setContentsMargins(10, 10, 10, 10)
+        guide = QLabel(
+            "Điều khiển bằng tay: rê lòng bàn tay để di chuyển; gập ngón trỏ để click trái; "
+            "gập ngón giữa để click phải; nắm tay rồi xòe để kéo và thả.\n\n"
+            "Điều khiển bằng đầu: quay đầu để rê; nghiêng đầu để cuộn; há miệng ngắn để click trái.\n\n"
+            "Dùng giọng nói để mở ứng dụng, tìm kiếm và bật hoặc tắt đọc dẫn đường. Nhấn ESC để dừng khẩn cấp.")
+        guide.setWordWrap(True)
+        guide.setStyleSheet("font-size:12pt;padding:12px;color:#d8e4f2")
+        layout.addWidget(guide)
+        layout.addStretch(1)
+        tabs.addTab(control, "Điều khiển")
+        tabs.addTab(self._make_calibration_page(), "Hiệu chỉnh")
+        return tabs
+
+    def _make_calibration_page(self) -> QWidget:
         page = QWidget(); page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
@@ -535,20 +559,17 @@ class AACWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget(); layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 8, 4); layout.setSpacing(9)
-        action_heading = QLabel("Thao tác nhanh")
-        action_heading.setObjectName("sectionTitle")
-        layout.addWidget(action_heading)
-        grid = QGridLayout()
-        controls = (("Click trái", self.controller.click_left), ("Click phải", self.controller.click_right),
-                    ("Nháy đúp", self.controller.double_click), ("Cuộn lên", self.controller.scroll_up),
-                    ("Cuộn xuống", self.controller.scroll_down), ("Chuyển cửa sổ", lambda: self.controller.hotkey("alt", "tab")))
-        for i, (label, callback) in enumerate(controls):
-            button = QPushButton(label); button.setMinimumHeight(52)
-            button.clicked.connect(lambda _=False, cb=callback, n=label: self._action(cb, n))
-            grid.addWidget(button, i // 2, i % 2)
-        grid.setHorizontalSpacing(8); grid.setVerticalSpacing(8)
-        grid.setColumnStretch(0, 1); grid.setColumnStretch(1, 1)
-        layout.addLayout(grid)
+        calibration_actions = QHBoxLayout()
+        hand_calibration = QPushButton("Hiệu chỉnh tay · 5 giây")
+        hand_calibration.clicked.connect(self.start_calibration)
+        calibration_actions.addWidget(hand_calibration)
+        head_calibration = QPushButton("Căn chỉnh hướng đầu")
+        head_calibration.clicked.connect(self._request_gaze_calibration)
+        calibration_actions.addWidget(head_calibration)
+        restore = QPushButton("Khôi phục mặc định tối ưu")
+        restore.clicked.connect(self._restore_optimized_defaults)
+        calibration_actions.addWidget(restore)
+        layout.addLayout(calibration_actions)
 
         self.precision_toggle = QPushButton("")
         self.precision_toggle.setCheckable(True)
@@ -556,10 +577,6 @@ class AACWindow(QMainWindow):
         self._update_precision_button()
         self.precision_toggle.toggled.connect(self._precision_button_toggled)
         layout.addWidget(self.precision_toggle)
-        self.precision_status_label = QLabel("Tự giảm tốc gần các nút trong ứng dụng; hút mục tiêu chỉ hỗ trợ chuyển động chậm hướng vào nút.")
-        self.precision_status_label.setWordWrap(True)
-        self.precision_status_label.setStyleSheet("color:#a8b8cc")
-        layout.addWidget(self.precision_status_label)
 
         break_row = QHBoxLayout()
         interval_min = int(round(self.break_reminder.interval_sec / 60.))
@@ -577,6 +594,7 @@ class AACWindow(QMainWindow):
 
         tuning = QGridLayout()
         self.tuning_labels: dict[str, QLabel] = {}
+        self.tuning_sliders: dict[str, QSlider] = {}
         for row, (key, label, minimum, maximum, scale, default) in enumerate((
             ("cursor_zone_percent", "Vùng điều khiển", 50, 100, 1, 88),
             ("cursor_sensitivity", "Độ nhạy", 6, 20, 10, 10),
@@ -586,6 +604,7 @@ class AACWindow(QMainWindow):
             title = QLabel(); slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(minimum, maximum); slider.setValue(max(minimum, min(maximum, value)))
             self.tuning_labels[key] = title
+            self.tuning_sliders[key] = slider
             self._set_tuning_label(key, label, slider.value(), scale)
             slider.valueChanged.connect(lambda v, k=key, n=label, s=scale: self._set_tuning_label(k, n, v, s))
             slider.sliderReleased.connect(self._save_tuning)
@@ -662,16 +681,78 @@ class AACWindow(QMainWindow):
         page_layout.addWidget(scroll)
         return page
 
+    def _restore_optimized_defaults(self) -> None:
+        """Restore comfortable cursor defaults without changing speech settings."""
+        self._system_cfg.update({
+            "cursor_zone_percent": 100.0, "cursor_sensitivity": 1.0,
+            "cursor_speed": .70, "hand_cursor_deadzone": .003,
+            "hand_active_roi": {"x_min": .16, "x_max": .84, "y_min": .22, "y_max": .78},
+            "tracking_grace_sec": .16, "tracking_timeout_sec": 1.5,
+            "precision_slowdown_enabled": True, "precision_mode_enabled": True,
+            "precision_slowdown_factor": .45, "precision_radius_px": 180.0,
+            "precision_attraction_radius_px": 42.0,
+            "precision_attraction_strength": .12,
+            "precision_exit_delay_sec": .25,
+            "precision_attraction_max_step_px": 9.0,
+            "precision_max_slow_step_px": 55.0,
+        })
+        self._gaze_cfg.update({"gaze_sensitivity": 1.3, "gaze_smoothing": .185,
+                               "gaze_deadzone": .025})
+        self._vision_cfg.update({"smoothing": "one_euro", "one_euro_min_cutoff": 1.0,
+                                 "one_euro_beta": .08, "one_euro_d_cutoff": 1.0,
+                                 "ema_alpha": .28})
+        self.tuning_sliders["cursor_zone_percent"].setValue(100)
+        self.tuning_sliders["cursor_sensitivity"].setValue(10)
+        self.tuning_sliders["cursor_speed"].setValue(7)
+        self._set_tuning_label("cursor_zone_percent", "Vùng điều khiển", 100, 1)
+        self._set_tuning_label("cursor_sensitivity", "Độ nhạy", 10, 10)
+        self._set_tuning_label("cursor_speed", "Tốc độ theo tay", 7, 10)
+        self.cursor_filter_select.setCurrentIndex(self.cursor_filter_select.findData("one_euro"))
+        self.gaze_sensitivity_slider.setValue(13)
+        self.gaze_smoothing_slider.setValue(round((.5 - .185) / .045 + 1))
+        self.gaze_deadzone_slider.setValue(25)
+        self.gaze_cursor.configure(smoothing=.185, sensitivity=1.3, deadzone=.025)
+        self.gaze_cursor.set_filter_mode(
+            "one_euro", min_cutoff=1.0, beta=.08, d_cutoff=1.0)
+        self.cursor_filter_mode = "one_euro"
+        self.cursor_x = self._make_cursor_filter("one_euro")
+        self.cursor_y = self._make_cursor_filter("one_euro")
+        self.precision_cursor.slowdown_factor = .45
+        self.precision_cursor.radius_px = 180.0
+        self.precision_cursor.attraction_radius_px = 42.0
+        self.precision_cursor.attraction_strength = .12
+        self.precision_cursor.exit_delay_sec = .25
+        self.precision_cursor.attraction_max_step_px = 9.0
+        self.precision_cursor.enabled = True
+        self.precision_cursor.max_slow_step_px = 55.0
+        self._precision_forced = True
+        self.precision_toggle.blockSignals(True)
+        self.precision_toggle.setChecked(True)
+        self.precision_toggle.blockSignals(False)
+        self._update_precision_button()
+        self._save_tuning()
+        self._event("Đã khôi phục mặc định tối ưu cho điều khiển tay và đầu")
+
     def _set_tuning_label(self, key: str, label: str, value: int, scale: int) -> None:
         self.tuning_labels[key].setText(f"{label} · {value / scale:.2f}" if scale != 1 else f"{label} · {value}%")
         self._system_cfg[key] = value / scale
+        if key == "cursor_zone_percent":
+            # A smaller selected region makes the same hand motion cover more
+            # screen while keeping camera-edge margins safe.
+            factor = max(.5, min(1., float(value) / 100.))
+            half_x, half_y = .34 * factor, .28 * factor
+            self._system_cfg["hand_active_roi"] = {
+                "x_min": .5 - half_x, "x_max": .5 + half_x,
+                "y_min": .5 - half_y, "y_max": .5 + half_y,
+            }
 
     def _make_cursor_filter(self, mode: str) -> EMAFilter | OneEuroFilter:
         """Create the configured local smoother for one cursor coordinate."""
         if str(mode).casefold() == "one_euro":
             return OneEuroFilter(
                 float(self._vision_cfg.get("one_euro_min_cutoff", 1.0)),
-                float(self._vision_cfg.get("one_euro_beta", .04)),
+                float(self._vision_cfg.get("one_euro_beta", .08)),
+                float(self._vision_cfg.get("one_euro_d_cutoff", 1.0)),
             )
         return EMAFilter(float(self._vision_cfg.get("ema_alpha", .28)))
 
@@ -687,7 +768,8 @@ class AACWindow(QMainWindow):
         self.gaze_cursor.set_filter_mode(
             mode,
             min_cutoff=float(self._vision_cfg.get("one_euro_min_cutoff", 1.0)),
-            beta=float(self._vision_cfg.get("one_euro_beta", .04)),
+            beta=float(self._vision_cfg.get("one_euro_beta", .08)),
+            d_cutoff=float(self._vision_cfg.get("one_euro_d_cutoff", 1.0)),
         )
         self._save_config()
         label = "One Euro · mượt thông minh" if mode == "one_euro" else "EMA · cổ điển"
@@ -862,12 +944,28 @@ class AACWindow(QMainWindow):
         self._pending_system_hover = ""
         active = bool(enabled and self._accessibility_cfg.get("system_hover_readout_enabled", True))
         self.system_hover_reader.set_enabled(active)
-        message = ("Đã bật đọc tên mục và cửa sổ dưới con trỏ trên toàn máy tính"
-                   if active else "Đã tắt đọc dẫn đường khi rê con trỏ")
-        self._event(message)
-        if enabled:
-            self._speak("Đã bật đọc dẫn đường toàn màn hình. Hãy dừng con trỏ trên một mục để nghe tên")
+        message = ("Đã bật đọc tên mục dưới con trỏ trên toàn máy tính"
+                   if active else "Đã tắt đọc tự động dưới con trỏ")
+        self._voice_feedback(message)
         self._save_config()
+
+    def _read_pointer_once(self) -> None:
+        """Request a one-shot accessible description without enabling continuous reading."""
+        widget = QApplication.widgetAt(QCursor.pos())
+        if widget is not None and (
+                widget is self or self.isAncestorOf(widget)
+                or (hasattr(self, "mini_hud") and self.mini_hud.isAncestorOf(widget))):
+            _target, description = self._describe_local_control(widget, QCursor.pos())
+            if description:
+                self._on_current_pointer_announcement(description)
+                return
+        self.system_hover_reader.read_current_once()
+
+    def _on_current_pointer_announcement(self, text: str) -> None:
+        """Present and speak a one-shot pointer description, independent of hover mode."""
+        description = str(text).strip() or "Không đọc được mục dưới con trỏ hiện tại"
+        self.response_label.setText(description)
+        self._voice_feedback(description)
 
     def _system_hover_candidate_changed(self, text: str) -> None:
         """Discard a pending label if the pointer has moved to another target."""
@@ -980,6 +1078,7 @@ class AACWindow(QMainWindow):
             self.input_mode.currentData(), progress,
             self.response_label.text() or self.gesture_label.text(),
             self.gaze_dwell_toggle.isChecked(),
+            self.blind_toggle.isChecked(),
         )
 
     def _minimize_to_hud(self, corner: str | bool = "top_right") -> None:
@@ -1176,6 +1275,8 @@ class AACWindow(QMainWindow):
         self._reset_spatial_dwell()
         self._last_tracking_active = False
         self._last_tracking_at = None
+        self._hand_tracking_grace.reset(); self._face_tracking_grace.reset()
+        self._last_seen = self._last_face_seen = None
         release_transient_inputs(self.controller, self.mouth_mapper)
         self.mouth_trigger.reset(); self.eye_trigger.reset(); self.head_gestures.reset()
         self.recognizer.update(None, time.monotonic())
@@ -1201,6 +1302,7 @@ class AACWindow(QMainWindow):
         if not enabled and self.controller.live: self.emergency()
         self._system_cfg["webcam_enabled"] = enabled
         self._last_seen = self._last_face_seen = None
+        self._hand_tracking_grace.reset(); self._face_tracking_grace.reset()
         self._last_vision_timestamp = None
         self.vision_worker.reconfigure(
             int(self.camera_select.currentText()), int(self._camera_cfg.get("width", 640)),
@@ -1215,6 +1317,7 @@ class AACWindow(QMainWindow):
         if self.controller.live: self.emergency()
         self._camera_cfg["index"] = int(text)
         self._last_seen = self._last_face_seen = None
+        self._hand_tracking_grace.reset(); self._face_tracking_grace.reset()
         self._last_vision_timestamp = None
         self.vision_worker.reconfigure(
             int(text), int(self._camera_cfg.get("width", 640)),
@@ -1391,6 +1494,18 @@ class AACWindow(QMainWindow):
             return
         action = self.voice_router.resolve(text)
         mode = self.input_mode.currentData()
+        if action in {"blind_read_on", "blind_read_off"}:
+            enabled = action == "blind_read_on"
+            if self.blind_toggle.isChecked() == enabled:
+                self._voice_feedback("Đọc tự động dưới con trỏ đang bật" if enabled else
+                                     "Đọc tự động dưới con trỏ đang tắt")
+            else:
+                self.blind_toggle.setChecked(enabled)
+            return
+        if action == "read_pointer":
+            self._event("Đang đọc mục dưới con trỏ")
+            self._read_pointer_once()
+            return
         if action == "live_off":
             if self.controller.live:
                 self._release_transient_inputs()
@@ -1842,10 +1957,12 @@ class AACWindow(QMainWindow):
         """Move the virtual/real cursor and evaluate mouth activation when enabled."""
         if not self._face_features_reliable(features):
             self._gaze_calibration_samples.clear()
-            self._face_tracking_lost(now)
-            self.gesture_label.setText("Tín hiệu khuôn mặt chưa ổn định · giữ nguyên con trỏ")
+            if self._face_tracking_grace.expired(now):
+                self._face_tracking_lost(now)
+            self.gesture_label.setText("Tín hiệu khuôn mặt chưa ổn định · đang giữ con trỏ")
             return
         self._last_face_seen = now
+        self._face_tracking_grace.mark_seen(now)
         if self._face_tracking_lost_active:
             self._face_tracking_lost_active = False
             self._update_mode()
@@ -1937,8 +2054,35 @@ class AACWindow(QMainWindow):
                 and 0.0 <= features.face_center_x <= 1.0
                 and 0.0 <= features.face_center_y <= 1.0)
 
+    def _hand_tracking_lost(self, now: float) -> None:
+        """Handle the one true hand timeout; leave the LIVE session armed."""
+        if self._hand_tracking_lost_active:
+            return
+        self.precision_cursor.reset()
+        self.cursor_x.reset(); self.cursor_y.reset()
+        self.recognizer.update(None, now)
+        self._last_gesture = None
+        if getattr(self.controller, "_mouse_held", False):
+            self.controller.mouse_up(force=True)
+        if self._focused_widget is not None:
+            self._focused_widget.setProperty("role", "button")
+            self._focused_widget.style().unpolish(self._focused_widget)
+            self._focused_widget.style().polish(self._focused_widget)
+            self._focused_widget = None
+        self._hand_tracking_lost_active = True
+        self.router.dispatch(None, self._toggle_gesture, now)
+        message = "Mất bàn tay quá thời hạn an toàn · con trỏ đã đóng băng và chuột đang giữ đã được nhả"
+        self.gesture_label.setText("Mất bàn tay · hãy đưa tay vào khung để tiếp tục")
+        self.cursor_label.setText("Con trỏ đã dừng · chờ nhận lại bàn tay")
+        self._event(message)
+        if self.controller.live and self.blind_toggle.isChecked():
+            self._speak("Mất bàn tay. Con trỏ đã dừng và chuột đang giữ đã được nhả")
+        self._update_mode()
+
     def _face_tracking_lost(self, now: float) -> None:
-        """Freeze pointer and release held input while keeping the LIVE session armed."""
+        """Freeze pointer and release held input only after the safety timeout."""
+        if self._face_tracking_lost_active:
+            return
         self._reset_spatial_dwell()
         self.mouth_mapper.reset()
         if getattr(self.controller, "_mouse_held", False):
@@ -1947,6 +2091,7 @@ class AACWindow(QMainWindow):
         self.eye_trigger.reset()
         self.head_gestures.reset()
         self.precision_cursor.reset()
+        self.gaze_cursor.x_filter.reset(); self.gaze_cursor.y_filter.reset()
         self._face_reacquire_pending = True
         self.gesture_label.setText("Chưa thấy khuôn mặt · con trỏ giữ nguyên, đưa mặt vào khung để tiếp tục")
         if not self._face_tracking_lost_active:
@@ -1977,6 +2122,10 @@ class AACWindow(QMainWindow):
         image, data, vision_status = self.vision_worker.latest()
         self._vision_status = vision_status
         now = time.monotonic()
+        if mode == "hand" and self._hand_tracking_grace.expired(now):
+            self._hand_tracking_lost(now)
+        elif mode == "gaze" and self._face_tracking_grace.expired(now):
+            self._face_tracking_lost(now)
         if (self.blind_toggle.isChecked() and not self.controller.paused
                 and not self.controller.stopped):
             if mode in {"hand", "gaze"} and not self.controller.live:
@@ -2028,7 +2177,10 @@ class AACWindow(QMainWindow):
         face_features = data.get("face_features")
         gaze_mode = mode == "gaze"
         hand_mode = mode == "hand"
-        gesture = self.recognizer.update(hand if mode == "hand" else None, now)
+        short_hand_gap = (hand_mode and hand is None and self._hand_tracking_grace.last_seen is not None
+                          and not self._hand_tracking_grace.expired(now))
+        gesture = (self.recognizer.stable_gesture if short_hand_gap else
+                   self.recognizer.update(hand if mode == "hand" else None, now))
         if image is not None:
             self.camera_view.setPixmap(QPixmap.fromImage(image).scaled(
                 self.camera_view.size(), Qt.AspectRatioMode.KeepAspectRatio,
@@ -2040,12 +2192,18 @@ class AACWindow(QMainWindow):
             if isinstance(face_features, FaceFeatures):
                 self._update_face_control(face_features, now)
             else:
-                self._face_tracking_lost(now)
-                self.cursor_label.setText("Con trỏ theo mắt · đang chờ khuôn mặt")
+                if self._face_tracking_grace.last_seen is None:
+                    self.gesture_label.setText("Đang chờ khuôn mặt trong khung camera")
+                elif self._face_tracking_grace.expired(now):
+                    self._face_tracking_lost(now)
+                else:
+                    self.gesture_label.setText("Mất khung hình thoáng qua · đang giữ vị trí con trỏ")
+                self.cursor_label.setText("Con trỏ theo mắt · giữ nguyên vị trí")
             # Face mode never dispatches hand gestures; this is a hands-free profile.
             self.router.dispatch(None, self._toggle_gesture, now)
         elif hand_mode and hand:
             self._last_seen = now
+            self._hand_tracking_grace.mark_seen(now)
             if self._hand_tracking_lost_active:
                 self._hand_tracking_lost_active = False
                 self._update_mode()
@@ -2056,10 +2214,11 @@ class AACWindow(QMainWindow):
             self.gesture_label.setText(f"Tư thế: {raw} · {stable}")
             palm = hand[9]
             hx, hy = self.cursor_x(float(palm[0]), now), self.cursor_y(float(palm[1]), now)
-            zone = max(.5, min(1., float(self._system_cfg.get("cursor_zone_percent", 88)) / 100))
+            roi = self._system_cfg.get("hand_active_roi", {})
+            rx, ry = map_active_roi(hx, hy, roi)
             sensitivity = max(.6, min(2., float(self._system_cfg.get("cursor_sensitivity", 1.))))
-            target = (max(0., min(1., .5 + (hx - .5) / zone * sensitivity)),
-                      max(0., min(1., .5 + (hy - .5) / zone * sensitivity)))
+            target = (max(0., min(1., .5 + (rx - .5) * sensitivity)),
+                      max(0., min(1., .5 + (ry - .5) * sensitivity)))
             speed = max(.1, min(.9, float(self._system_cfg.get("cursor_speed", .48))))
             self.filtered_cursor = tuple(old + speed * (new - old) for old, new in zip(self.filtered_cursor, target))
             if (self._calibration_started is None and
@@ -2078,23 +2237,21 @@ class AACWindow(QMainWindow):
                     self._calibration_lengths.append(math.dist(hand[tip][:2], wrist[:2]) / palm_len)
             self._last_seen = now
         elif hand_mode:
-            self.precision_cursor.reset()
-            self.gesture_label.setText("Chưa thấy bàn tay · con trỏ giữ nguyên, đưa tay vào khung để tiếp tục")
-            self.cursor_label.setText("LIVE đang chờ bàn tay · không có chuyển động chuột")
-            self._last_gesture = None
-            if getattr(self.controller, "_mouse_held", False):
-                self.controller.mouse_up(force=True)
-            if self._focused_widget is not None:
-                self._focused_widget.setProperty("role", "button")
-                self._focused_widget.style().unpolish(self._focused_widget); self._focused_widget.style().polish(self._focused_widget)
-                self._focused_widget = None
-            if not self._hand_tracking_lost_active:
-                self._hand_tracking_lost_active = True
-                self._event("Mất bàn tay · LIVE vẫn bật, con trỏ đã đóng băng và chuột đang giữ đã được nhả")
-                if self.controller.live and self.blind_toggle.isChecked():
-                    self._speak("Mất bàn tay. Con trỏ đã dừng, điều khiển thật vẫn bật")
-                self._update_mode()
-        if hand_mode and self._calibration_started is None and channel_accepts(
+            last_seen = self._hand_tracking_grace.last_seen
+            timed_out = last_seen is not None and self._hand_tracking_grace.expired(now)
+            if timed_out:
+                self._hand_tracking_lost(now)
+            if last_seen is None:
+                self.gesture_label.setText("Chưa nhận diện bàn tay · hãy đưa tay vào khung")
+                self.cursor_label.setText("Đang chờ bàn tay · con trỏ giữ nguyên")
+            elif timed_out:
+                self.gesture_label.setText("Mất bàn tay · con trỏ giữ nguyên, hãy đưa tay vào khung")
+                self.cursor_label.setText("LIVE đang chờ bàn tay · chuyển động đã dừng")
+            else:
+                # Freeze through grace/safety timeout; preserve filter and drag state.
+                self.gesture_label.setText("Bàn tay gián đoạn · đang giữ vị trí")
+                self.cursor_label.setText("Tạm giữ con trỏ · chờ nhận lại bàn tay")
+        if hand_mode and hand is not None and self._calibration_started is None and channel_accepts(
                 mode, "hand", paused=self.controller.paused, stopped=self.controller.stopped):
             if gesture is None:
                 self._last_gesture = None
@@ -2107,9 +2264,6 @@ class AACWindow(QMainWindow):
                     self._last_latency = (time.perf_counter() - action_started) * 1000
                     self._precision_interaction = True
                     self._event(f"Cử chỉ {gesture} → {action}")
-        elif hand_mode:
-            self._last_gesture = None
-            self.router.dispatch(None, self._toggle_gesture, now)
         if self._calibration_started is not None and now - self._calibration_started >= 5.0: self._finish_calibration()
         if self._practice_dialog is not None and self._practice_dialog.isVisible():
             self._practice_label.setText(f"Tư thế thô: {self.recognizer.raw_gesture} · ổn định: {self.recognizer.stable_gesture or 'đang chờ'}")

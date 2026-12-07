@@ -226,7 +226,7 @@ class GazeCursor:
     def __init__(self, smoothing: float = .32, deadzone: float = .02,
                  sensitivity: float = 2.2, gaze_weight: float = .10,
                  filter_mode: str = "ema", one_euro_min_cutoff: float = 1.0,
-                 one_euro_beta: float = .04) -> None:
+                 one_euro_beta: float = .04, one_euro_d_cutoff: float = 1.0) -> None:
         self.smoothing = max(.01, min(1., float(smoothing)))
         self.deadzone = max(0., float(deadzone))
         self.sensitivity = max(.1, float(sensitivity))
@@ -234,6 +234,7 @@ class GazeCursor:
         self.filter_mode: str | None = None
         self.one_euro_min_cutoff = max(.01, float(one_euro_min_cutoff))
         self.one_euro_beta = max(0., float(one_euro_beta))
+        self.one_euro_d_cutoff = max(.01, float(one_euro_d_cutoff))
         self.center: tuple[float, float, float, float] | None = None
         self.x_filter: EMAFilter | OneEuroFilter
         self.y_filter: EMAFilter | OneEuroFilter
@@ -266,24 +267,31 @@ class GazeCursor:
             self.sensitivity = max(.2, min(4., float(sensitivity)))
 
     def set_filter_mode(self, mode: str, *, min_cutoff: float | None = None,
-                        beta: float | None = None) -> None:
+                        beta: float | None = None,
+                        d_cutoff: float | None = None) -> None:
         """Switch smoothing algorithms while preserving the calibrated center."""
         normalized = "one_euro" if str(mode).casefold() == "one_euro" else "ema"
         if min_cutoff is not None:
             self.one_euro_min_cutoff = max(.01, float(min_cutoff))
         if beta is not None:
             self.one_euro_beta = max(0., float(beta))
+        if d_cutoff is not None:
+            self.one_euro_d_cutoff = max(.01, float(d_cutoff))
         if normalized == self.filter_mode:
             if normalized == "one_euro":
                 self.x_filter.min_cutoff = self.one_euro_min_cutoff
                 self.y_filter.min_cutoff = self.one_euro_min_cutoff
                 self.x_filter.beta = self.one_euro_beta
                 self.y_filter.beta = self.one_euro_beta
+                self.x_filter.d_cutoff = self.one_euro_d_cutoff
+                self.y_filter.d_cutoff = self.one_euro_d_cutoff
             return
         self.filter_mode = normalized
         if normalized == "one_euro":
-            self.x_filter = OneEuroFilter(self.one_euro_min_cutoff, self.one_euro_beta)
-            self.y_filter = OneEuroFilter(self.one_euro_min_cutoff, self.one_euro_beta)
+            self.x_filter = OneEuroFilter(self.one_euro_min_cutoff, self.one_euro_beta,
+                                          self.one_euro_d_cutoff)
+            self.y_filter = OneEuroFilter(self.one_euro_min_cutoff, self.one_euro_beta,
+                                          self.one_euro_d_cutoff)
         else:
             self.x_filter = EMAFilter(self.smoothing)
             self.y_filter = EMAFilter(self.smoothing)

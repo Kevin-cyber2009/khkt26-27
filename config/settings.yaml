@@ -18,7 +18,8 @@ vision:
   smoothing: one_euro
   ema_alpha: 0.28
   one_euro_min_cutoff: 1.0
-  one_euro_beta: 0.04
+  one_euro_beta: 0.08
+  one_euro_d_cutoff: 1.0
   tracking_timeout_sec: 1.5
   gesture_cooldown_sec: 1.2
   gesture_actions:
@@ -29,7 +30,7 @@ vision:
 speech:
   stt_enabled: false
   stt_engine: whisper
-  input_mode: voice
+  input_mode: hand
   input_device: 1
   listen_test_mode: false
   vosk_model_dir: models/vosk-vi
@@ -153,6 +154,25 @@ speech:
     - tắt chuột thật
     - tắt điều khiển thật
     - ngừng điều khiển thật
+    blind_read_on:
+    - bật đọc con trỏ
+    - bật đọc màn hình
+    - bật đọc vị trí
+    - bật chế độ khiếm thị
+    - mở đọc màn hình
+    blind_read_off:
+    - tắt đọc con trỏ
+    - tắt đọc màn hình
+    - tắt đọc vị trí
+    - tắt chế độ khiếm thị
+    read_pointer:
+    - đọc vị trí
+    - đọc ở đây
+    - trỏ ở đâu
+    - con trỏ ở đâu
+    - chuột ở đâu
+    - đây là gì
+    - đang ở đâu
     dwell_on:
     - bật giữ nhìn
     - bật tự click
@@ -392,7 +412,7 @@ accessibility:
   system_hover_readout_enabled: true
   system_hover_dwell_sec: 0.35
   system_hover_poll_sec: 0.18
-  system_hover_min_interval_sec: 0.50
+  system_hover_min_interval_sec: 0.5
   prediction_words:
   - cần
   - giúp
@@ -411,10 +431,16 @@ system_control:
   tracking_source: hand
   tracking_timeout_sec: 1.5
   cursor_move_duration_sec: 0.0
-  hand_cursor_deadzone: 0.008
+  hand_cursor_deadzone: 0.003
+  hand_active_roi:
+    x_min: 0.16
+    x_max: 0.84
+    y_min: 0.22
+    y_max: 0.78
+  tracking_grace_sec: 0.16
   cursor_zone_percent: 100.0
-  cursor_sensitivity: 0.6
-  cursor_speed: 0.5
+  cursor_sensitivity: 1.0
+  cursor_speed: 0.7
   cursor_settle_sec: 0.8
   precision_slowdown_enabled: true
   precision_mode_enabled: true
@@ -424,9 +450,11 @@ system_control:
   precision_attraction_strength: 0.12
   precision_exit_delay_sec: 0.25
   precision_attraction_max_step_px: 9
+  precision_max_slow_step_px: 55
   user_profile: mobility
   setup_complete: true
-  blind_mode: true
+  blind_mode: false
+  blind_readout_default_migrated: true
   webcam_enabled: true
   microphone_enabled: true
   scroll_amount: 3
@@ -490,10 +518,10 @@ system_control:
     - v
 gaze_control:
   enabled: false
-  gaze_smoothing: 0.09500000000000003
-  gaze_deadzone: 0.035
+  gaze_smoothing: 0.185
+  gaze_deadzone: 0.025
   calibration_frames: 12
-  gaze_sensitivity: 1.7
+  gaze_sensitivity: 1.3
   gaze_weight: 0.02
   mar_smoothing: 0.35
   mar_threshold: 0.3

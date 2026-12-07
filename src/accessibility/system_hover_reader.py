@@ -37,6 +37,7 @@ class _HoverSignals(QObject):
     candidate_changed = Signal(str)
     focus_announcement = Signal(str)
     status = Signal(str)
+    current_announcement = Signal(str)
 
 
 class SystemHoverReader:
@@ -67,6 +68,7 @@ class SystemHoverReader:
         self.poll_sec = max(.15, float(poll_sec))
         self.own_process_id = own_process_id or os.getpid()
         self._enabled = threading.Event()
+        self._read_once = threading.Event()
         self._closed = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_target_identity: tuple[Any, ...] = ()
@@ -75,12 +77,23 @@ class SystemHoverReader:
         """Enable or pause global hover announcements."""
         if enabled and not self._closed.is_set():
             self._enabled.set()
+        else:
+            self._enabled.clear()
+        if (enabled or self._read_once.is_set()) and not self._closed.is_set():
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(
                     target=self._run, name="system-hover-reader", daemon=True)
                 self._thread.start()
-        else:
-            self._enabled.clear()
+
+    def read_current_once(self) -> None:
+        """Read the control beneath the pointer once, even when hover mode is off."""
+        if self._closed.is_set():
+            return
+        self._read_once.set()
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self._run, name="system-hover-reader", daemon=True)
+            self._thread.start()
 
     def close(self, timeout: float = .8) -> None:
         """Stop polling without holding up application shutdown."""
@@ -267,8 +280,10 @@ class SystemHoverReader:
                         f"UI Automation chưa sẵn sàng ({exc}); chỉ đọc được tên cửa sổ")
             try:
                 while not self._closed.is_set():
-                    if not self._enabled.wait(.1):
+                    one_shot = self._read_once.is_set()
+                    if not self._enabled.is_set() and not one_shot:
                         candidate = announced = ""
+                        self._closed.wait(.05)
                         continue
                     position = self._cursor_position()
                     target = None
@@ -283,6 +298,12 @@ class SystemHoverReader:
                             target = self._window_fallback(*position)
                     key = repr(target_identity) if target else ""
                     now = time.monotonic()
+                    if one_shot:
+                        self._read_once.clear()
+                        self.signals.current_announcement.emit(
+                            target[1] if target else
+                            "Không đọc được mục dưới con trỏ hiện tại")
+                        candidate, candidate_since, announced = key, now, key
                     if key != candidate:
                         candidate, candidate_since = key, now
                         announced = ""
@@ -309,7 +330,7 @@ class SystemHoverReader:
                                 and focused_description):
                             self.signals.focus_announcement.emit(focused_description[1])
                         focused_identity = next_focus_identity
-                    self._closed.wait(self.poll_sec)
+                    self._closed.wait(self.poll_sec if self._enabled.is_set() else .05)
             finally:
                 if initializer is not None:
                     initializer.Uninitialize()

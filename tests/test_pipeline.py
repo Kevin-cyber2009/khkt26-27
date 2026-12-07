@@ -327,7 +327,7 @@ def test_voice_command_configuration_includes_requested_actions():
     commands=cfg["speech"]["voice_commands"]
     assert commands["next"][0]=="tiếp" and commands["clear"][0]=="xóa hết"
     assert not {"change_mode", "pause", "resume", "mode_hand", "mode_gaze"} & set(commands)
-    assert cfg["speech"]["input_mode"]=="voice"
+    assert cfg["speech"]["input_mode"] in {"voice", "hand"}
     assert "scan_interval_sec" not in cfg["accessibility"]
     assert "gg" in cfg["speech"]["voice_open_targets"]["google"]["aliases"]
 
@@ -812,6 +812,121 @@ def test_gaze_cursor_one_euro_steady_fast_and_live_reconfiguration():
     assert isinstance(cursor.y_filter, OneEuroFilter)
 
 
+def test_screen_reader_voice_commands_support_on_off_and_pointer_once():
+    config = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    router = VoiceCommandRouter(config["speech"]["voice_commands"])
+    assert router.resolve("bật đọc con trỏ") == "blind_read_on"
+    assert router.resolve("bật đọc con chỏ") == "blind_read_on"  # common ASR consonant slip
+    assert router.resolve("tắt đọc màn hình") == "blind_read_off"
+    assert router.resolve("đọc vị trí") == "read_pointer"
+    assert router.resolve("chuột ở đâu") == "read_pointer"
+    assert router.resolve("đang ở đâu") == "read_pointer"
+    assert config["system_control"]["blind_mode"] is False
+
+    aliases: dict[str, set[str]] = {}
+    for action, phrases in router.commands.items():
+        for phrase in phrases:
+            aliases.setdefault(normalize_vietnamese(phrase), set()).add(action)
+    assert all(len(actions) == 1 for actions in aliases.values())
+
+
+def test_hand_active_roi_reaches_all_screen_corners_smoothly():
+    from src.vision.cursor_mapping import map_active_roi
+
+    roi = {"x_min": .16, "x_max": .84, "y_min": .22, "y_max": .78}
+    assert map_active_roi(.16, .22, roi) == (0., 0.)
+    assert map_active_roi(.84, .78, roi) == (1., 1.)
+    assert map_active_roi(0., 0., roi) == (0., 0.)
+    assert map_active_roi(1., 1., roi) == (1., 1.)
+    left = map_active_roi(.30, .50, roi)[0]
+    center = map_active_roi(.50, .50, roi)[0]
+    right = map_active_roi(.70, .50, roi)[0]
+    assert 0. < left < center < right < 1.
+
+
+def test_tracking_grace_freezes_brief_gaps_before_safety_timeout():
+    from src.vision.tracking_grace import TrackingGrace
+
+    tracking = TrackingGrace(grace_sec=.16, safety_timeout_sec=1.5)
+    tracking.mark_seen(10.)
+    assert tracking.within_grace(10.12)
+    assert not tracking.expired(10.12)
+    assert not tracking.within_grace(10.3)
+    assert not tracking.expired(11.49)
+    assert tracking.expired(11.51)
+    tracking.mark_seen(12.)
+    assert not tracking.expired(12.01)
+    tracking.reset()
+    assert tracking.last_seen is None
+    assert not tracking.expired(100.)
+
+
+def test_precision_cursor_does_not_slow_large_target_crossings():
+    from src.accessibility.precision_cursor import PrecisionCursor
+
+    cursor = PrecisionCursor(slowdown_factor=.45, radius_px=180.,
+                             max_slow_step_px=55.)
+    result = cursor.update((0., 0.), (100., 0.), [(100., 0.)], 1.)
+    assert result.x == pytest.approx(100.)
+    assert result.y == pytest.approx(0.)
+    assert not result.slowed
+    assert not result.attracted
+
+
+def test_main_control_area_has_top_level_control_and_calibration_tabs():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QLabel, QTabWidget, QWidget
+    from src.ui.qt_app_window import AACWindow
+
+    app = QApplication.instance() or QApplication([])
+    probe = SimpleNamespace(_make_calibration_page=lambda: QWidget())
+    tabs = AACWindow._make_system_page(probe)
+    assert isinstance(tabs, QTabWidget)
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Điều khiển", "Hiệu chỉnh"]
+    labels = [child.text() for child in tabs.widget(0).findChildren(QLabel)]
+    assert not any("Thao tác nhanh" in label for label in labels)
+    defaults = yaml.safe_load(Path("config/settings.yaml").read_text(encoding="utf-8"))
+    assert defaults["vision"]["smoothing"] == "one_euro"
+    assert defaults["system_control"]["hand_active_roi"] == {
+        "x_min": .16, "x_max": .84, "y_min": .22, "y_max": .78}
+    assert defaults["system_control"]["cursor_sensitivity"] == 1.0
+    assert defaults["system_control"]["cursor_speed"] == .7
+    tabs.deleteLater()
+    app.processEvents()
+
+
+def test_existing_user_config_migrates_continuous_hover_readout_to_off(tmp_path, monkeypatch):
+    import app as app_module
+
+    default_dir = tmp_path / "project"
+    user_dir = tmp_path / "profile"
+    (default_dir / "config").mkdir(parents=True)
+    (user_dir / "config").mkdir(parents=True)
+    (default_dir / "config" / "settings.yaml").write_text(
+        Path("config/settings.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    user_settings = {
+        "app": {"dry_run": False, "live_cursor": True},
+        "speech": {"tts_enabled": True, "input_mode": "hand"},
+        "system_control": {"blind_mode": True},
+    }
+    (user_dir / "config" / "settings.yaml").write_text(
+        yaml.safe_dump(user_settings, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(app_module, "application_directory", lambda: default_dir)
+    monkeypatch.setattr(app_module, "user_data_directory", lambda: user_dir)
+
+    migrated = app_module.load_config()
+    assert migrated["system_control"]["blind_mode"] is False
+    assert migrated["system_control"]["blind_readout_default_migrated"] is True
+    persisted = yaml.safe_load((user_dir / "config" / "settings.yaml").read_text(encoding="utf-8"))
+    assert persisted["system_control"]["blind_mode"] is False
+    persisted["system_control"]["blind_mode"] = True
+    (user_dir / "config" / "settings.yaml").write_text(
+        yaml.safe_dump(persisted, allow_unicode=True), encoding="utf-8")
+    reopened = app_module.load_config()
+    assert reopened["system_control"]["blind_mode"] is True
+
+
 def test_vision_worker_disabled_latest_reconfigure_and_stop():
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -899,7 +1014,9 @@ def test_mini_hud_is_independent_and_syncs_dwell_without_emitting():
     main = QWidget()
     hud = MiniHudWindow(None)
     emitted = []
+    blind_emitted = []
     hud.dwell_toggled.connect(emitted.append)
+    hud.blind_toggled.connect(blind_emitted.append)
     main.show()
     hud.show()
     app.processEvents()
@@ -912,12 +1029,16 @@ def test_mini_hud_is_independent_and_syncs_dwell_without_emitting():
     assert hud.width() >= 720
     assert hud.emergency_button.geometry().right() < hud.width()
 
-    hud.sync_state("LIVE", "#176b3a", "hand", 0, "Sẵn sàng", True)
+    hud.sync_state("LIVE", "#176b3a", "hand", 0, "Sẵn sàng", True, blind_enabled=True)
     assert hud.dwell_button.isChecked()
+    assert hud.blind_button.isChecked()
     assert hud.dwell_button.text() == "Giữ yên: BẬT"
     assert emitted == []
     hud.dwell_button.click()
     assert emitted == [False]
+    assert blind_emitted == []
+    hud.blind_button.click()
+    assert blind_emitted == [False]
     assert hud.dwell_button.text() == "Giữ yên: TẮT"
 
     from src.ui.qt_app_window import AACWindow

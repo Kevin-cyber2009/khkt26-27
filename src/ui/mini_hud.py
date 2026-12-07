@@ -15,6 +15,7 @@ class MiniHudWindow(QWidget):
     emergency_requested = Signal()
     input_mode_selected = Signal(str)
     dwell_toggled = Signal(bool)
+    blind_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -24,7 +25,7 @@ class MiniHudWindow(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedSize(720, 58)
+        self.setFixedSize(950, 58)
         self.setStyleSheet("""
             QWidget { background:#0b1220; color:#f3f7fc; font-family:'Segoe UI'; font-size:9pt; }
             QLabel#badge { border-radius:6px; padding:5px; font-weight:800; }
@@ -70,6 +71,12 @@ class MiniHudWindow(QWidget):
         self.dwell_button.toggled.connect(self._on_dwell_toggled)
         layout.addWidget(self.dwell_button)
 
+        self.blind_button = QPushButton("Đọc dẫn đường: TẮT")
+        self.blind_button.setCheckable(True)
+        self.blind_button.setFixedWidth(158)
+        self.blind_button.toggled.connect(self._on_blind_toggled)
+        layout.addWidget(self.blind_button)
+
         self.status_text = QLabel("Sẵn sàng")
         self.status_text.setMinimumWidth(0)
         self.status_text.setMaximumWidth(102)
@@ -95,7 +102,8 @@ class MiniHudWindow(QWidget):
 
     def sync_state(self, mode_text: str, mode_color: str,
                    input_mode_data: Any, progress_pct: int,
-                   status_text: str, dwell_enabled: bool | None = None) -> None:
+                   status_text: str, dwell_enabled: bool | None = None,
+                   blind_enabled: bool | None = None) -> None:
         """Update visible state while preserving the user's current selection."""
         self.status_badge.setText(str(mode_text))
         self.status_badge.setToolTip(str(mode_text))
@@ -114,6 +122,11 @@ class MiniHudWindow(QWidget):
             self.dwell_button.setChecked(dwell_enabled)
             self.dwell_button.blockSignals(False)
         self._style_dwell_button(self.dwell_button.isChecked())
+        if blind_enabled is not None and self.blind_button.isChecked() != blind_enabled:
+            self.blind_button.blockSignals(True)
+            self.blind_button.setChecked(blind_enabled)
+            self.blind_button.blockSignals(False)
+        self._style_blind_button(self.blind_button.isChecked())
 
     def _on_dwell_toggled(self, enabled: bool) -> None:
         """Reflect and forward a user change to the main-window checkbox."""
@@ -125,6 +138,18 @@ class MiniHudWindow(QWidget):
         background = "#126b5b" if enabled else "#17243a"
         border = "#35d1b5" if enabled else "#38506e"
         self.dwell_button.setStyleSheet(
+            f"background:{background};border:1px solid {border};border-radius:6px;"
+            "padding:5px;font-weight:700")
+
+    def _on_blind_toggled(self, enabled: bool) -> None:
+        self._style_blind_button(enabled)
+        self.blind_toggled.emit(bool(enabled))
+
+    def _style_blind_button(self, enabled: bool) -> None:
+        self.blind_button.setText("Đọc dẫn đường: BẬT" if enabled else "Đọc dẫn đường: TẮT")
+        background = "#126b5b" if enabled else "#17243a"
+        border = "#35d1b5" if enabled else "#38506e"
+        self.blind_button.setStyleSheet(
             f"background:{background};border:1px solid {border};border-radius:6px;"
             "padding:5px;font-weight:700")
 

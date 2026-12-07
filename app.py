@@ -1,6 +1,8 @@
 """Launch the fully local AAC and hands-free controller."""
 from __future__ import annotations
 import os
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
 from pathlib import Path
 import shutil
 from src.app_paths import resource_directory, user_data_directory
@@ -70,6 +72,12 @@ def load_config()->dict:
             changed=True
         # Retire removed hand shortcuts from migrated user configurations.
         system=config.setdefault("system_control",{})
+        # Older releases enabled continuous hover speech by default; turn that
+        # default off once while preserving a preference set in this release.
+        if not system.get("blind_readout_default_migrated", False):
+            system["blind_mode"] = False
+            system["blind_readout_default_migrated"] = True
+            changed = True
         vision_config=config.setdefault("vision",{})
         vision_actions=vision_config.setdefault("gesture_actions",{})
         if (vision_actions.get("OPEN_PALM") == "click_left"
